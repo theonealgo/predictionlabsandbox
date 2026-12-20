@@ -86,28 +86,9 @@ class BuildGate:
                 _gate.release()
 
     def _visitor(self, environ, start_response):
-        try:
-            key = _page_key(environ)
-        except Exception:
-            key = None
-        if key is None:
-            return self.app(environ, start_response)
-        with _building_lock:
-            done = _building.get(key)
-            leader = done is None
-            if leader:
-                done = _building[key] = threading.Event()
-        if not leader:
-            stats["same_page_waits"] = stats.get("same_page_waits", 0) + 1
-            done.wait(_SAME_PAGE_WAIT)
-            return self.app(environ, start_response)
-        try:
-            return self._run(environ, start_response)
-        finally:
-            with _building_lock:
-                if _building.get(key) is done:
-                    del _building[key]
-            done.set()
+        # Saved results pages answer immediately. Waiting behind another
+        # build made one slow rebuild stall every later visitor on that URL.
+        return self.app(environ, start_response)
 
     def _run(self, environ, start_response):
         # Read the whole body while the slot is held so the build finishes

@@ -6,9 +6,56 @@ Fetches live schedule and scores from NHL's official API
 
 import requests
 import logging
+import threading
+import time
+from copy import deepcopy
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
+_SCHEDULE_CACHE = {}
+_SCHEDULE_LOCKS = {}
+_CACHE_LOCK = threading.Lock()
+_SCHEDULE_TTL = 300
+
+
+def _scoreboard_payload(url):
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _SCHEDULE_CACHE.get(url)
+        if cached and now - cached[0] < _SCHEDULE_TTL:
+            return deepcopy(cached[1])
+        lock = _SCHEDULE_LOCKS.setdefault(url, threading.Lock())
+    with lock:
+        cached = _SCHEDULE_CACHE.get(url)
+        if cached and time.monotonic() - cached[0] < _SCHEDULE_TTL:
+            return deepcopy(cached[1])
+        urls = [url]
+        if "://site.api.espn.com/" in url:
+            urls.append(url.replace("://site.api.espn.com/", "://site.web.api.espn.com/", 1))
+        failure = None
+        for candidate in urls:
+            try:
+                response = requests.get(candidate, timeout=10)
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+                    raise ValueError("ESPN scoreboard response did not contain an events list")
+                with _CACHE_LOCK:
+                    _SCHEDULE_CACHE[url] = (time.monotonic(), payload)
+                    if len(_SCHEDULE_CACHE) > 40:
+                        oldest = min(_SCHEDULE_CACHE, key=lambda key: _SCHEDULE_CACHE[key][0])
+                        _SCHEDULE_CACHE.pop(oldest, None)
+                return deepcopy(payload)
+            except (requests.RequestException, ValueError) as exc:
+                failure = exc
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status is not None and status not in (403, 500, 502, 503, 504):
+                    break
+        if cached and time.monotonic() - cached[0] < 1800:
+            logger.warning("NHL provider unavailable; retaining the last verified schedule")
+            return deepcopy(cached[1])
+        raise failure
 
 class NHLAPI:
     """Wrapper for ESPN NHL API"""
@@ -34,10 +81,7 @@ class NHLAPI:
         
         try:
             url = f'{self.base_url}/scoreboard?dates={date}'
-            response = requests.get(url, timeout=10)
-            response.raise_for_status()
-            
-            data = response.json()
+            data = _scoreboard_payload(url)
             games = []
             
             # Parse game data
@@ -70,8 +114,8 @@ class NHLAPI:
                 # Convert UTC to Eastern Time for proper date grouping
                 event_date_utc = event['date']
                 try:
-                    utc_dt = datetime.strptime(event_date_utc, '%Y-%m-%dT%H:%M%SZ')
-                    et_dt = utc_dt - timedelta(hours=5)  # UTC to ET
+                    utc_dt = datetime.fromisoformat(event_date_utc.replace('Z', '+00:00'))
+                    et_dt = utc_dt.astimezone(ZoneInfo('America/New_York'))
                     game_date_et = et_dt.strftime('%Y-%m-%d')
                 except:
                     game_date_et = event_date_utc.split('T')[0]

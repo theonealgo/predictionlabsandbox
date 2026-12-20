@@ -358,6 +358,8 @@ def _espn_site_host(league: str = "") -> str:
 
 
 def _espn_scoreboard_url(league: str) -> str:
+    if league == "SOCCER":
+        return "https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
     cfg = LEAGUE_CONFIG[league]
     return (
         f"{_espn_site_host(league)}/apis/site/v2/sports/"

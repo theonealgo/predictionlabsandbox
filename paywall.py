@@ -352,6 +352,9 @@ def free_card(source, metadata=None, logged_in=False):
     metadata = metadata or {}
     cards = _card_blocks(source)
     attrs = cards[0].attrs if cards else {}
+    if str(attrs.get("data-game-id") or "").upper().startswith("SOCCER_"):
+        from web_api import _stamp_soccer_level_draw
+        source = _stamp_soccer_level_draw({"html": source})["html"]
     completed = _completed_card(source, attrs)
     slots = blocks(source, lambda tag, a: "team-slot" in _classes(a))[:2]
     names = [metadata.get("away") or attrs.get("data-away") or "",
@@ -390,6 +393,24 @@ def free_card(source, metadata=None, logged_in=False):
         + ' <strong>' + confidence + '%</strong></div>'
         if confidence and picked and not any('class="win-pct"' in row for row in rows) else ""
     )
+    draw_pick = (
+        'data-soccer-draw-pick="1"' in source
+        or 'matchup-at is-draw' in source
+        or 'matchup-at" class="is-draw' in source
+        or bool(re.search(r'class="matchup-at[^"]*\bis-draw\b', source))
+        or bool(re.search(r'v2-draw-dot[^"]*\bis-pick\b', source))
+    )
+    if draw_pick:
+        public["data-soccer-draw-pick"] = "1"
+        tag_attrs = "".join(
+            f' {key}="{escape(str(value), quote=True)}"' for key, value in public.items()
+        )
+        at_html = (
+            '<div class="matchup-at is-draw" data-soccer-draw-pick="1">@ '
+            '<span class="pl-v2-draw-dot is-pick" style="color:#1d4ed8;font-weight:800">Draw</span></div>'
+        )
+    else:
+        at_html = '<div class="matchup-at">@</div>'
     draw_html = ""
     draws = blocks(source, lambda tag, a: "draw-slot" in _classes(a))
     if draws:
@@ -420,7 +441,7 @@ def free_card(source, metadata=None, logged_in=False):
         + escape(_element_text(source, "league-badge") or public["data-league"])
         + '</span><span class="game-time">'
         + escape(time_label)
-        + '</span></header><div class="matchup-row">' + rows[0] + '<div class="matchup-at">@</div>'
+        + '</span></header><div class="matchup-row">' + rows[0] + at_html
         + rows[1] + '</div>' + draw_html + confidence_html + kalshi_html
         + '<div class="odds-pricing-locked">Prices, lines, projections and additional features require premium. '
         + login + '<a href="/plans">See plans</a>.</div></div>'

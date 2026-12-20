@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import sqlite3
 
-SPORTS = {"NHL", "NFL", "NCAAB", "NCAAW", "NCAAF", "NBA"}
+SPORTS = {"NHL", "NFL", "NCAAB", "NCAAW", "NCAAF", "NBA", "MLB", "WNBA",
+          "CFL", "SOCCER", "TENNIS", "UFC"}
 ML = re.compile(r'(<div class="ml-line face-books-ml">\s*<span[^>]*>.*?</span>\s*<span class="ml-num[^"]*">)(.*?)(</span>)(\s*<button\b.*?</button>)?', re.S)
 ROWS = re.compile(r'<tr\b[^>]*>.*?</tr>', re.S)
 CELL = re.compile(r'(<td class="val-books">)(.*?)(</td>)', re.S)
@@ -233,7 +234,7 @@ def fill_xs_from_efficiency(html, sport, home=None, away=None):
     return fill_xs_cells(html)
 
 
-def repair_card(card, row, allow_final=False):
+def repair_card(card, row, allow_final=False, market_only=False):
     html = card.get("html") or ""
     if not allow_final and re.search(r'class="game-time"[^>]*>[^<]*\bFINAL\b', html, re.I):
         return card
@@ -274,8 +275,12 @@ def repair_card(card, row, allow_final=False):
         if value:
             html = re.sub(r'(data-books-' + kind + r'=")([^"]*)(")',
                           lambda match: match[1] + escape(value, quote=True) + match[3] if blank(match[2]) else match[0], html)
-    html = fill_pl_cells(html)
-    html = fill_xs_cells(html)
+    if not market_only:
+        html = fill_pl_cells(html)
+        html = fill_xs_cells(html)
+    if "kalshi" in str(row.get("source") or "").lower():
+        from college_market_odds import label_kalshi_moneylines
+        html = label_kalshi_moneylines(html)
     return {**card, "html": html} if html != original else card
 
 
@@ -290,7 +295,7 @@ def _open_readonly(database):
     return conn
 
 
-def refresh(payload, sport, database, allow_final=False, fetch_missing=True):
+def refresh(payload, sport, database, allow_final=False, fetch_missing=True, market_only=False):
     if sport not in SPORTS or not payload.get("cards"):
         return payload
     ids = {}
@@ -314,11 +319,12 @@ def refresh(payload, sport, database, allow_final=False, fetch_missing=True):
                     [sport]+part,
                 ):
                     if real_source(row["source"]):
-                        latest.setdefault(row["game_id"], dict(row))
+                        from espn_full_slate import without_legacy_estimates
+                        latest.setdefault(row["game_id"], dict(row) if allow_final else without_legacy_estimates(dict(row)))
     except sqlite3.Error:
         logging.getLogger(__name__).warning("Stored market refresh unavailable for %s", sport)
         return payload
-    if fetch_missing and sport in {"NCAAB", "NCAAW", "NBA"}:
+    if fetch_missing and sport in SPORTS:
         needs = []
         for card in payload["cards"]:
             gid = ids.get(id(card))
@@ -331,11 +337,13 @@ def refresh(payload, sport, database, allow_final=False, fetch_missing=True):
         if needs:
             try:
                 from NHL77FINAL import _start_background_book_refresh
-                _start_background_book_refresh(sport, needs[:5])
+                # The API page is at most 50 cards. Retrying only the first five
+                # left the rest permanently unqueried when those five had no lines.
+                _start_background_book_refresh(sport, needs[:50])
             except Exception:
                 logging.getLogger(__name__).warning("Background market refresh unavailable for %s", sport)
     xs_probs = {}
-    if sport in {"NCAAB", "NCAAW", "NBA", "WNBA", "NHL"}:
+    if not market_only and sport in {"NCAAB", "NCAAW", "NBA", "WNBA", "NHL"}:
         try:
             with closing(_open_readonly(database)) as conn:
                 conn.row_factory = sqlite3.Row
@@ -354,6 +362,10 @@ def refresh(payload, sport, database, allow_final=False, fetch_missing=True):
             logging.getLogger(__name__).warning("XSharp lock lookup unavailable for %s", sport)
     cards = []
     for card in payload["cards"]:
+        if market_only:
+            row = latest.get(ids.get(id(card))) or {}
+            cards.append(repair_card(card, row, allow_final=allow_final, market_only=True))
+            continue
         if ids.get(id(card)) in latest:
             card = repair_card(card, latest[ids[id(card)]], allow_final=allow_final)
         else:

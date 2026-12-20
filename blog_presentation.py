@@ -6,6 +6,13 @@ _COMMERCIAL = re.compile(
     r"\b(?:sportsbooks?|bookmakers?|wagers?|wagering|parlays?|bankroll|gambling|betting|bets?|odds|ROI)\b"
     r"|over\s*/\s*under|point spreads?|run[- ]line", re.I,
 )
+_MODEL_LEAK = re.compile(
+    r"win probability|sharp consensus|grinder2|takedown|xsharp|prediction lab|"
+    r"projected score|projected total|model probability|model output|models split|"
+    r"live card|%\s*win",
+    re.I,
+)
+_PERCENT = re.compile(r"\d+(?:\.\d+)?\s*%")
 
 
 def editorial_text(value):
@@ -23,8 +30,26 @@ def editorial_text(value):
 def paragraphs(values):
     if isinstance(values, str):
         values = [values]
-    return [clean for value in values or [] if (clean := editorial_text(value))
-            and not _COMMERCIAL.search(clean)]
+    kept = []
+    for value in values or []:
+        clean = editorial_text(value)
+        if not clean or _COMMERCIAL.search(clean) or _MODEL_LEAK.search(clean) or _PERCENT.search(clean):
+            continue
+        kept.append(clean)
+    return kept
+
+
+def _story(post):
+    away = post.get("away") or post.get("away_team") or ""
+    home = post.get("home") or post.get("home_team") or ""
+    sport = post.get("sport_tag") or ""
+    if post.get("kind") == "sports_news" or not away or not home:
+        return []
+    try:
+        import blog_matchup_facts
+        return [bit for bit in blog_matchup_facts.matchup_paragraphs(sport, away, home) if bit]
+    except Exception:
+        return []
 
 
 def public_blog_post(original):
@@ -35,25 +60,43 @@ def public_blog_post(original):
     for key in ("title", "seo_title", "excerpt", "meta_description"):
         if key in post:
             post[key] = editorial_text(post[key])
-    if _COMMERCIAL.search(post.get("title", "")):
-        away, home = post.get("away"), post.get("home")
-        post["title"] = f"{away} vs {home} — Game Preview" if away and home else "Prediction Lab Game Preview"
+    away, home = post.get("away"), post.get("home")
+    title = post.get("title") or ""
+    if away and home and (_COMMERCIAL.search(title) or _MODEL_LEAK.search(title) or "Prediction" in title or "Odds" in title):
+        post["title"] = f"{away} vs {home} — Game Preview"
+        post["seo_title"] = post["title"]
+    elif _COMMERCIAL.search(title):
+        post["title"] = "Game Preview"
         post["seo_title"] = post["title"]
     post["body"] = paragraphs(post.get("body"))
-    for key in ("intro", "why"):
-        sections[key] = paragraphs(sections.get(key))
-    takeaway = editorial_text(sections.get("takeaway"))
-    sections["takeaway"] = "" if _COMMERCIAL.search(takeaway) else takeaway
-    # Keep statistical score forecasts, not bookmaker prices or wagering lines.
-    sections["markets"] = {key: value for key, value in sections.get("markets", {}).items()
-                           if key in ("pl_proj", "xs_proj") and value}
-    sections["disclaimer"] = (
-        "" if post.get("kind") == "sports_news" else
-        "Model probabilities are statistical estimates, not guarantees of a game's outcome."
+    sections["intro"] = paragraphs(sections.get("intro"))
+    sections["why"] = []
+    sections["models"] = []
+    sections["consensus"] = None
+    sections["markets"] = {}
+    sections["takeaway"] = ""
+    sections["disclaimer"] = ""
+    basketball_preview = post.get("kind") != "sports_news" and away and home and post.get("sport_tag") in (
+        "NBA", "WNBA", "NCAAB", "NCAAW",
     )
-    if _COMMERCIAL.search(post.get("excerpt", "")):
-        post["excerpt"] = " ".join(sections["intro"][:2]) or "Game information and statistical model forecasts."
-    if _COMMERCIAL.search(post.get("meta_description", "")):
+    story = [] if basketball_preview else _story(post)
+    sections["recent"] = story[:2]
+    sections["injuries"] = story[2:]
+    if basketball_preview:
+        from blog_matchup_facts import concise_basketball_preview
+        concise = concise_basketball_preview(
+            post["sport_tag"], away, home, str(post.get("date") or "")[:10],
+            sections.get("game_info"),
+        )
+        sections.update(concise)
+        post["body"] = concise["intro"] + concise["recent"] + concise["analysis"]
+        post["excerpt"] = concise["intro"][0]
+        post["concise_preview"] = True
+    excerpt = post.get("excerpt") or ""
+    if _COMMERCIAL.search(excerpt) or _MODEL_LEAK.search(excerpt) or _PERCENT.search(excerpt):
+        lead = " ".join(sections["intro"][:2])
+        post["excerpt"] = lead or (f"{away} vs {home}." if away and home else "Game notes.")
+    if _COMMERCIAL.search(post.get("meta_description", "")) or _MODEL_LEAK.search(post.get("meta_description", "")) or _PERCENT.search(post.get("meta_description", "")):
         post["meta_description"] = post["excerpt"][:155]
     post["meta_description"] = article_description(post)
     post["standfirst"] = post["meta_description"]

@@ -4,6 +4,15 @@ from market_card_refresh import repair_card, real_source
 
 
 class MarketTests(unittest.TestCase):
+    def test_market_only_does_not_fill_or_recalculate_model_cells(self):
+        html = ('<div data-pl-total="140.5"><table><tr><td class="market-k">Total</td>'
+                '<td class="val-books">N/A</td><td class="val-pl">N/A</td>'
+                '<td class="val-xs">N/A</td></tr></table></div>')
+        result = repair_card({"html": html}, {"total": 145.5}, market_only=True)["html"]
+        self.assertIn('class="val-books">145.5', result)
+        self.assertIn('class="val-pl">N/A', result)
+        self.assertIn('class="val-xs">N/A', result)
+
     def test_only_missing_market_fields_change(self):
         html = ('<div data-books-spread="" data-books-total="" data-m-edge="62.3">'
                 '<div class="ml-line face-books-ml"><span>Market</span><span class="ml-num">N/A</span><button>i</button></div>'

@@ -2532,15 +2532,17 @@ def _sync_nfl_consensus_last_night(html: str, cards_html: str | None = None) -> 
 def _has_signed_off_consensus_charts(html: str) -> bool:
     """MLB-shaped charts: dissent combos + PL vs Sportsbook with color bars."""
     html = html or ""
-    if "Consensus Based Betting Records" not in html:
+    if "Consensus Based Records" not in html and "Consensus Based Betting Records" not in html:
         return False
     if not re.search(r"unanimous|all but|Strong consensus", html, flags=re.I):
         return False
     if "cons-bar" not in html:
         return False
-    if "PL vs Sportsbook" not in html:
+    if "PL vs Sportsbook" not in html and "PL vs Market" not in html:
         return False
-    if "Books favorite" not in html or "PL favorite" not in html:
+    if "PL favorite" not in html:
+        return False
+    if "Books favorite" not in html and "Market favorite" not in html:
         return False
     return True
 
@@ -3025,7 +3027,7 @@ def apply_team_results_template(html: str, sport: str, view: str = "") -> str:
         return html
     view_l = (view or "").strip().lower()
     html = _inject_toggle(html, sport_u, view_l)
-    six_wrong_panel = sport_u in ("NFL", "NCAAF", "CFL") and _six_model_chart_broken(html)
+    six_wrong_panel = sport_u in ("NFL", "NCAAF", "CFL", "NBA") and _six_model_chart_broken(html)
     cfl_needs_inject = False
     if sport_u == "CFL":
         rec = re.search(
@@ -3042,6 +3044,15 @@ def apply_team_results_template(html: str, sport: str, view: str = "") -> str:
             cards = _CHART_SOURCE_HTML.get(sport_u) or ""
             if cards and ("daily-model" in cards or "Season Performance" in cards):
                 source = cards
+            elif sport_u == "NBA":
+                try:
+                    from isolate_checker_fixes import lookup_served_results, results_serve_key
+
+                    cards = lookup_served_results(results_serve_key("NBA")) or ""
+                    if cards and cards.count("game-card") >= 3:
+                        source = cards
+                except Exception:
+                    pass
         try:
             from mlb_consensus_hub import inject_consensus_records_html
 

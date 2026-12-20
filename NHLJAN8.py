@@ -1557,6 +1557,13 @@ PREDICTION_FIXER_TEMPLATE = """
         }
         
         function displayStats(issues) {
+    const today_str = new Date().toISOString().split("T")[0];
+    const tomorrow = (new Date(new Date().setDate(new Date().getDate() + 1))).toISOString().split("T")[0];
+    // Check actual games scheduled for today and tomorrow
+    // (This would need to check the actual games database)
+    // For now, we'll use a placeholder check
+    const games_today = checkGamesScheduledToday(today_str);
+    const games_tomorrow = checkGamesScheduledTomorrow(tomorrow);
             const sportCounts = {};
             issues.forEach(issue => {
                 sportCounts[issue.sport] = (sportCounts[issue.sport] || 0) + 1;
@@ -3552,5 +3559,18 @@ print("="*60)
 print("✓ Platform ready!")
 print(f"🌐 Visit http://0.0.0.0:{port}")
 print("="*60 + "\n")
+
+// Placeholder functions - these would need to check the actual games database
+function checkGamesScheduledToday(date) {
+    // This would query the actual games database for today's games
+    // For now, return empty object
+    return {};
+}
+
+function checkGamesScheduledTomorrow(date) {
+    // This would query the actual games database for tomorrow's games
+    // For now, return empty object
+    return {};
+}
 
 app.run(debug=False, host='0.0.0.0', port=port, use_reloader=False, threaded=True)

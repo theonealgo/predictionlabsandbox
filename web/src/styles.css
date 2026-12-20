@@ -754,6 +754,10 @@ button {
     position: static;
     max-height: none;
     min-width: 0;
+    /* Phone layout grows with the page. A nested scroller with overscroll
+       contain swallows Android finger swipes, so the document never moves. */
+    overflow: visible;
+    overscroll-behavior: auto;
   }
 }
 
@@ -2050,7 +2054,8 @@ button {
   line-height: 1.35;
 }
 
-.pl-nav-item.is-active {
+.pl-nav-item.is-active,
+.pl-nav-item.is-today {
   color: var(--blue-text);
   font-weight: 700;
 }
@@ -2171,11 +2176,37 @@ button {
   .pl-left,
   .pl-body.is-home-body .pl-left {
     position: relative;
+    /* Sticky top from the desktop rail was still applied, so the menu
+       dropped over All sports and left an empty band above it. */
+    top: auto;
     min-height: 0 !important;
     max-height: none;
     overflow: visible;
     padding: 0;
     margin: 0;
+  }
+  /* Phone home: All sports sits under the live strip. The sports menu
+     follows the heading, then the games. No blank row above the title. */
+  .pl-body.is-home-body {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .pl-body.is-home-body > .pl-stage,
+  .pl-body.is-home-body > .pl-stage > .pl-center {
+    display: contents;
+  }
+  .pl-body.is-home-body > .pl-stage > .pl-center > * {
+    order: 3;
+    width: 100%;
+  }
+  .pl-body.is-home-body > .pl-stage > .pl-center > .pl-home-head {
+    order: 1;
+    width: 100%;
+  }
+  .pl-body.is-home-body > .pl-left {
+    order: 2;
+    width: 100%;
   }
   .pl-sport-nav,
   .pl-body.is-home-body .pl-sport-nav {
@@ -2712,18 +2743,39 @@ body .game-card .odds-pricing-table td.is-dog-spread * {
 .pl-body.is-dogs-body .odds-pricing-table td.is-dog-spread * {
   color: #b91c1c !important;
 }
-.pl-body.is-dogs-body .pl-right {
-  min-height: 0;
-  height: auto;
+/* Dogs results sit in the same size window as the predictions column. */
+@media (min-width: 1101px) {
+  .pl-body.is-dogs-body > .pl-stage > .pl-center,
+  .pl-body.is-dogs-body > .pl-stage > .pl-right {
+    flex: 1 1 0;
+  }
+  .pl-body.is-dogs-body > .pl-stage > .pl-right {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - var(--pl-header-h, 72px) - 32px);
+    max-height: calc(100dvh - var(--pl-header-h, 72px) - 32px);
+  }
+  .pl-body.is-dogs-body .pl-results-frame,
+  .pl-body.is-dogs-body .dg-embed-frame {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+  }
 }
 .pl-body.is-dogs-body .pl-results-frame,
-.pl-results-frame.dg-embed-frame {
+.pl-body.is-dogs-body .dg-embed-frame {
   display: block;
   width: 100%;
-  min-height: 0;
-  height: auto;
+  min-height: 480px;
   border: 0;
   background: #fff;
+}
+.pl-body.is-dogs-body .game-card td.is-dog-spread,
+.pl-body.is-dogs-body .game-card td.is-dog-spread .ml-num.dog,
+.pl-body.is-dogs-body .game-card td.is-dog-spread .pc-side,
+.pl-body.is-dogs-body .odds-pricing-table td.is-dog-spread .ml-num.dog,
+.pl-body.is-dogs-body .odds-pricing-table td.is-dog-spread .pc-side {
+  color: #b91c1c !important;
 }
 
 @media (max-width: 980px) {

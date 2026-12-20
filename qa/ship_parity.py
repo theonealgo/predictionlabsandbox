@@ -77,6 +77,7 @@ WEIRD_UI = (
 
 from chart_shape import (  # noqa: E402
     ML_CHART,
+    has_consensus_chart,
     OU_CHART_DOT as OU_CHART,
     PL_VS_BOOKS,
     missing_signed_off_charts,
@@ -710,7 +711,7 @@ class ShipParityAuditor:
         started = (
             both_charts
             or "view=chart" in rhtml
-            or ML_CHART in rhtml
+            or has_consensus_chart(rhtml)
             or RL_CHART in rhtml
         )
         if started and not self._has_chart_view_control(rhtml):
@@ -728,7 +729,7 @@ class ShipParityAuditor:
                 self.add(f"{sport} results charts", PASS,
                          "Consensus + PL vs sportsbook charts present", url=results)
         elif started:
-            if ML_CHART not in rhtml:
+            if not has_consensus_chart(rhtml):
                 self.add(f"{sport} results charts", FAIL,
                          "Missing Consensus Based Betting Records", url=results)
                 self._note(self._missing_charts, sport)
@@ -761,7 +762,7 @@ class ShipParityAuditor:
                 self.add(f"{sport} results chart view", PASS,
                          "Chart view has consensus + PL vs sportsbook",
                          url=f"{results}?view=chart")
-        elif ML_CHART not in chtml:
+        elif not has_consensus_chart(chtml):
             self.add(f"{sport} results chart view", FAIL,
                      "Chart view is missing Consensus Based Betting Records",
                      url=f"{results}?view=chart")
@@ -915,7 +916,7 @@ class ShipParityAuditor:
                          url=results)
                 self._note(self._missing_charts, sport)
         elif sport in ML_CHART_ONLY:
-            if ML_CHART in rhtml:
+            if has_consensus_chart(rhtml):
                 self.add(f"{sport} results charts", PASS,
                          "Consensus Based Betting Records present",
                          url=results)
@@ -931,7 +932,7 @@ class ShipParityAuditor:
 
         if sport in BOTH_CHARTS or sport in ML_CHART_ONLY:
             cst, chtml, _, _ = self.fetch(results + "?view=chart")
-            if cst != 200 or ML_CHART not in chtml:
+            if cst != 200 or not has_consensus_chart(chtml):
                 self.add(f"{sport} results chart view", FAIL,
                          "Cards|Chart view is missing Consensus Based Betting Records",
                          url=f"{results}?view=chart")

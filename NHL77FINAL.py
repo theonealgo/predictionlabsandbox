@@ -6,6 +6,9 @@ Complete platform with Dashboard, Predictions, and Results pages for all sports.
 5-Model System: Glicko-2, TrueSkill, Elo, XGBoost, Ensemble
 """
 
+from runtime_env import load_environment as _load_runtime_environment
+_load_runtime_environment()
+
 from flask import Flask, render_template, render_template_string, request, jsonify, redirect, url_for, Response, send_from_directory, abort, has_request_context
 from flask_login import current_user
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -15,16 +18,6 @@ if __name__ == "__main__":
     # ``import NHL77FINAL`` from helpers must get this running app (as under gunicorn),
     # not a second copy found elsewhere on sys.path.
     sys.modules.setdefault("NHL77FINAL", sys.modules[__name__])
-    # Local only: the project folder (it holds .pushgit) serves just the 5122 site;
-    # test servers run from a copy (qa/test_copy.py) and never take 5122.
-    import os as _guard_os
-    _guard_main = _guard_os.path.isdir(_guard_os.path.join(_guard_os.path.dirname(_guard_os.path.abspath(__file__)), ".pushgit"))
-    _guard_port = _guard_os.environ.get("PORT", "")
-    if _guard_main and _guard_port != "5122":
-        sys.exit("refused: the project folder serves only the 5122 site (./run_local.sh); "
-                 "start test servers from a copy (qa/test_copy.py)")
-    if not _guard_main and _guard_port == "5122":
-        sys.exit("refused: port 5122 is the local site (./run_local.sh)")
 import re
 import csv
 import io
@@ -2077,8 +2070,13 @@ def _with_results_share_image(response, sport: str):
     return html, status, headers
 
 
+from espn_full_slate import posted_odds as _scoreboard_posted_odds
+
+
 def _cached_get__ncaaf(url: str, timeout: int = 10):
     """requests.get with 15-minute in-process cache."""
+    from espn_full_slate import full_scoreboard_url, expand_capped_scoreboard
+    url = full_scoreboard_url(url)
     now = _time.time()
     entry = _API_CACHE.get(url)
     if entry and (now - entry['ts']) < _API_TTL:
@@ -2101,7 +2099,7 @@ def _cached_get__ncaaf(url: str, timeout: int = 10):
                     raise
                 r = requests.get(alt, timeout=timeout, verify=False)
         r.raise_for_status()
-        data = r.json()
+        data = expand_capped_scoreboard(url, r.json(), lambda daily: _cached_get(daily, timeout=timeout))
         _trim_cache(_API_CACHE, _API_TTL, max_entries=300)
         _API_CACHE[url] = {'data': data, 'ts': now, 'bytes': len(r.content or b'')}
         _trim_api_cache_bytes()
@@ -2113,6 +2111,8 @@ def _cached_get__ncaaf(url: str, timeout: int = 10):
 @_sport_variant.per_sport(ncaaf="_cached_get__ncaaf")
 def _cached_get(url: str, timeout: int = 10):
     """requests.get with 15-minute in-process cache."""
+    from espn_full_slate import full_scoreboard_url, expand_capped_scoreboard
+    url = full_scoreboard_url(url)
     now = _time.time()
     entry = _API_CACHE.get(url)
     if entry and (now - entry['ts']) < _API_TTL:
@@ -4669,45 +4669,14 @@ def _replace_book_moneylines_cloned_from_model(pred: dict) -> None:
 
 
 def _repair_out_of_range_book_moneylines(pred: dict) -> None:
-    """A posted moneyline past 10000 is not a usable price. Use the posted spread."""
-    if not isinstance(pred, dict):
+    """Leave unavailable market prices blank rather than minting replacement odds."""
+    if not isinstance(pred, dict) or pred.get('home_score') is not None:
         return
-
-    def _ml_int(v):
-        try:
-            if v is None or v == '':
-                return None
-            return int(round(float(v)))
-        except (TypeError, ValueError):
-            return None
-
-    def _ok(n):
-        return n is not None and 100 <= abs(n) <= 10000
-
-    bk_h = _ml_int(pred.get('book_home_moneyline'))
-    bk_a = _ml_int(pred.get('book_away_moneyline'))
-    if _ok(bk_h) and _ok(bk_a):
-        return
-    spread = pred.get('book_spread')
-    if spread is None or spread == '':
-        return
-    try:
-        from pl_book_odds_api import _ml_from_spread_fallback
-        home_ml, away_ml = _ml_from_spread_fallback(float(spread))
-    except Exception:
-        return
-    home_ml = _ml_int(home_ml)
-    away_ml = _ml_int(away_ml)
-    if not _ok(home_ml) or not _ok(away_ml):
-        return
-    pl_h = _ml_int(pred.get('pl_model_home_ml'))
-    pl_a = _ml_int(pred.get('pl_model_away_ml'))
-    if pl_h is not None and (home_ml, away_ml) == (pl_h, pl_a):
-        return
-    pred['book_home_moneyline'] = home_ml
-    pred['book_away_moneyline'] = away_ml
-    pred['book_ml_estimated'] = True
-    _set_card_book_lines(pred)
+    for key in ('book_home_moneyline', 'book_away_moneyline'):
+        value = _safe_float(pred.get(key))
+        if value is not None and not 100 <= abs(value) <= 10000:
+            pred[key] = None
+    _ensure_book_moneylines(pred)
 
 
 def _hydrate_book_lines_db_only__ncaaf(sport, predictions):
@@ -5173,6 +5142,15 @@ def _start_background_book_refresh(sport, predictions, today_date=None, prioriti
                 limit=_PL_BOOK_ODDS_LIMIT_BY_SPORT.get(sport, 60),
                 prioritize=prio_snapshot,
             )
+            from market_quote_fallback import fill_same_day_moneylines
+            for pred in fill_same_day_moneylines(sport, snapshot):
+                _persist_pl_book_row(sport, pred, {
+                    'spread': pred.get('book_spread'),
+                    'total': pred.get('book_total'),
+                    'home_moneyline': pred.get('book_home_moneyline'),
+                    'away_moneyline': pred.get('book_away_moneyline'),
+                    'source': pred['book_odds_source'],
+                })
         except Exception as _bg_bk:
             logger.debug(f"[{sport}] background book refresh failed: {_bg_bk}")
 
@@ -5465,55 +5443,21 @@ def _nba_drop_books_ml_cloned_from_pl(predictions) -> None:
 
 
 def _ensure_book_moneylines(pred: dict) -> None:
-    """Fill book_home/away_moneyline when spread exists but ESPN live path omitted ML.
-
-    Priority for the spread source used to estimate ML:
-    1. book_spread  — real sportsbook spread (best)
-    2. disp_book_spread — display-flip of book_spread (same data)
-    3. market_spread — PL engine-computed spread (last resort, labeled Est.)
-    """
-    if _valid_book_ml(pred.get('book_home_moneyline')) and _valid_book_ml(pred.get('book_away_moneyline')):
-        return
-    # Soccer (and other 3-way markets) must NOT derive moneylines from a 2-way
-    # spread — that produces nonsensical odds where both teams show '+' money.
-    # Only real 3-way sportsbook lines (attached elsewhere) should populate these;
-    # otherwise leave them blank so the card shows '—' instead of fake numbers.
-    _is_threeway = (
-        pred.get('draw_prob') is not None
-        or pred.get('face_draw_prob') is not None
-        or pred.get('pl_model_draw_ml') is not None
-        or str(pred.get('game_id') or '').upper().startswith('SOCCER')
+    """Market moneylines must come from a provider, never a spread estimate."""
+    from espn_full_slate import without_legacy_estimates
+    checked = without_legacy_estimates({
+        'source': pred.get('book_odds_source'),
+        'home_moneyline': pred.get('book_home_moneyline'),
+        'away_moneyline': pred.get('book_away_moneyline'),
+    })
+    legacy_estimate = (
+        pred.get('book_home_moneyline') is not None
+        and checked.get('home_moneyline') is None
     )
-    if _is_threeway:
-        return
-    bs = _safe_float(pred.get('book_spread'))
-    if bs is None:
-        ds = _safe_float(pred.get('disp_book_spread'))
-        if ds is not None:
-            bs = -ds
-            pred['book_spread'] = bs
-    # Last resort: use the PL engine's spread projection (labeled Est.) so the
-    # pick card always shows a number rather than — when ESPN has no odds data.
-    # NHL: never mint a book line from the model. Preseason books come from the
-    # live odds feed when ESPN is empty. College basketball has many games no
-    # book prices; those show N/A instead of the model's own line as Books.
-    if bs is None and not str(pred.get('game_id') or '').upper().startswith(('NHL', 'NCAAB', 'NCAAW')):
-        ms = _safe_float(pred.get('market_spread'))
-        if ms is not None:
-            bs = ms
-    if bs is None:
-        return
-    try:
-        from pl_book_odds_api import _ml_from_spread_fallback
-        h_ml, a_ml = _ml_from_spread_fallback(bs)
-    except Exception:
-        return
-    if not _valid_book_ml(pred.get('book_home_moneyline')) and h_ml is not None:
-        pred['book_home_moneyline'] = int(h_ml)
-        pred['book_ml_estimated'] = True
-    if not _valid_book_ml(pred.get('book_away_moneyline')) and a_ml is not None:
-        pred['book_away_moneyline'] = int(a_ml)
-        pred['book_ml_estimated'] = True
+    if (pred.get('book_ml_estimated') or legacy_estimate) and pred.get('home_score') is None:
+        pred['book_home_moneyline'] = None
+        pred['book_away_moneyline'] = None
+        pred['book_ml_estimated'] = False
 
 
 def _apply_pl_book_row_to_game(g: dict, row: dict) -> None:
@@ -8029,6 +7973,17 @@ def _patch_nhl_results_own_lines(html: str) -> str:
         away = re.search(r'data-away="([^"]*)"', block)
         day = re.search(r'data-date="([^"]*)"', block)
         if not home or not away:
+            out.append(block)
+            continue
+        blank_line = re.search(
+            r'<td class="market-k">Puck Line</td>\s*<td class="val-books">[\s\S]*?</td>\s*<td class="val-pl">\s*(?:—|–|-)\s*</td>',
+            block,
+        )
+        blank_eff = re.search(
+            r'pc-name">Efficiency</div>[\s\S]*?class="pc-val"[^>]*>\s*(?:N/A|—|–)\s*</div>',
+            block,
+        )
+        if not blank_line and not blank_eff:
             out.append(block)
             continue
         info = None
@@ -16451,6 +16406,37 @@ def _ensure_site_gtags(html):
 
 
 @app.after_request
+def _drop_betting_from_consensus_title(response):
+    """The chart stays. The visible title is Consensus Based Records.
+    Registered before the other after-request steps so it runs last."""
+    try:
+        if response.status_code != 200 or response.direct_passthrough:
+            return response
+        if 'html' not in (response.mimetype or '').lower():
+            return response
+        html = response.get_data(as_text=True)
+        old = "Consensus Based Betting Records"
+        if old in html:
+            html = html.replace(old, "Consensus Based Records")
+        # A tile with no graded games is not a record. Leave the tiles that have a W-L.
+        html2 = re.sub(
+            r'\s*<div class="daily-tally-card"[^>]*>\s*'
+            r'<div class="daily-model">(?:Prediction Lab Over/Under|Prediction Lab Spread|XSharp Spread|XSharp Over/Under)</div>\s*'
+            r'<div class="daily-acc"[^>]*>—</div>\s*'
+            r'<div class="daily-rec">(?:no O/U data|no spread data|—)</div>\s*'
+            r'</div>',
+            '',
+            html,
+            flags=re.S,
+        )
+        if html2 != response.get_data(as_text=True):
+            response.set_data(html2)
+    except Exception:
+        pass
+    return response
+
+
+@app.after_request
 def _final_record_consistency(response):
     """Very last HTML step (registered first): picks Recent results, card chips,
     results tallies and charts show the same records as the graded result cards.
@@ -23547,8 +23533,12 @@ def _isolate_checker_repair_hook__ncaaf(response):
         ):
             if path.rstrip("/").endswith("-picks"):
                 try:
-                    from isolate_checker_fixes import fill_ncaaf_blank_pl_on_saved_page
+                    from isolate_checker_fixes import (
+                        fill_ncaaf_blank_pl_on_saved_page,
+                        fill_ncaaf_market_consensus_face,
+                    )
                     html = fill_ncaaf_blank_pl_on_saved_page(html)
+                    html = fill_ncaaf_market_consensus_face(html)
                 except Exception:
                     pass
             response.set_data(html)
@@ -23559,6 +23549,7 @@ def _isolate_checker_repair_hook__ncaaf(response):
                     fill_ncaaf_blank_model_lines,
                     fill_ncaaf_edge_from_spread,
                     fill_ncaaf_locked_lines,
+                    fill_ncaaf_market_consensus_face,
                     mark_ncaaf_predicted_winner,
                     paint_ncaaf_stored_line_blanks,
                     reprice_ncaaf_cloned_moneylines,
@@ -23572,6 +23563,7 @@ def _isolate_checker_repair_hook__ncaaf(response):
                 html = fill_ncaaf_locked_lines(html)
                 html = fill_ncaaf_blank_model_lines(html)
                 html = paint_ncaaf_stored_line_blanks(html)
+                html = fill_ncaaf_market_consensus_face(html)
                 html = _inject_ncaaf_consensus_hist_chips(html)
                 from team_results_charts import _fill_efficiency_na
                 html = _fill_efficiency_na(html, "NCAAF") or html
@@ -23607,6 +23599,12 @@ def _isolate_checker_repair_hook__ncaaf(response):
             and "<!-- pl-isolate-repaired v2 -->" in html
             and 'data-inlined="research-theme.css"' in html
         ):
+            if sport == "NCAAF" and path.rstrip("/").endswith("-picks"):
+                try:
+                    from isolate_checker_fixes import fill_ncaaf_market_consensus_face
+                    html = fill_ncaaf_market_consensus_face(html)
+                except Exception:
+                    pass
             response.set_data(html)
             if sport == "NCAAF" and path.rstrip("/").endswith("-picks"):
                 try:
@@ -25916,6 +25914,35 @@ def _soccer_curated_league_game_counts(conn):
                 counts[canon] += int(n)
     except Exception as exc:
         logger.debug(f"[soccer] league counts failed: {exc}")
+    return counts
+
+
+def _soccer_get_today_tomorrow_counts(conn, league=None):
+    """Get today and tomorrow game counts for soccer from predictions table.
+    
+    Returns a dict with keys:
+    - 'today': count of games today
+    - 'tomorrow': count of games tomorrow
+    """
+    today = datetime.now().strftime('%Y-%m-%d')
+    tomorrow = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d')
+    counts = {'today': 0, 'tomorrow': 0}
+    try:
+        cur = conn.cursor()
+        if league:
+            cur.execute('SELECT COUNT(*) FROM predictions WHERE sport="SOCCER" AND league=? AND game_date=?', (league, today))
+            today_count = cur.fetchone()[0]
+            cur.execute('SELECT COUNT(*) FROM predictions WHERE sport="SOCCER" AND league=? AND game_date=?', (league, tomorrow))
+            tomorrow_count = cur.fetchone()[0]
+        else:
+            cur.execute('SELECT COUNT(*) FROM predictions WHERE sport="SOCCER" AND game_date=?', (today,))
+            today_count = cur.fetchone()[0]
+            cur.execute('SELECT COUNT(*) FROM predictions WHERE sport="SOCCER" AND game_date=?', (tomorrow,))
+            tomorrow_count = cur.fetchone()[0]
+        counts['today'] = today_count
+        counts['tomorrow'] = tomorrow_count
+    except Exception as exc:
+        logger.debug(f"[soccer] today/tomorrow counts failed: {exc}")
     return counts
 
 
@@ -29216,7 +29243,7 @@ def update_espn_scores(sport):
             check_date = datetime.now() - timedelta(days=days_back)
             date_str = check_date.strftime('%Y%m%d')
             
-            extra_params = '&groups=50&limit=357' if sport == 'NCAAB' else ''
+            extra_params = '&groups=50&limit=1000' if sport in ('NCAAB', 'NCAAW') else ''
             if sport == 'NCAAF':
                 extra_params = '&groups=80&limit=200'
             url = f"{ESPN_ENDPOINTS[sport]}?dates={date_str}{extra_params}"
@@ -29616,6 +29643,9 @@ _LOCK_CARD_KEYS = (
     'bet_tier', 'bet_units', 'bet_type', 'confidence_score', 'value_underdog',
     'pl_model_home_ml', 'pl_model_away_ml',
     'pl_proj_home_pts', 'pl_proj_away_pts', 'xs_proj_home_pts', 'xs_proj_away_pts',
+    'event_date', 'start_time', 'game_time', 'published_at', 'nfl_game_type',
+    'book_odds_source', 'book_moneyline_source', 'book_provider',
+    'spread_price_home', 'spread_price_away', 'total_over_price', 'total_under_price',
 )
 
 
@@ -29656,10 +29686,27 @@ def _card_is_published(card) -> bool:
 def _snapshot_lock_card(pred) -> dict | None:
     if not pred or pred.get('home_score') is not None:
         return None
+    from datetime import datetime as _capture_clock, timezone as _capture_zone
+    captured = _capture_clock.now(_capture_zone.utc)
+    try:
+        start = _capture_clock.fromisoformat(str(pred.get('event_date') or pred.get('start_time')).replace('Z', '+00:00'))
+        if start.tzinfo is not None and start <= captured:
+            return None
+    except (ValueError, TypeError):
+        pass
     snap = {}
     for key in _LOCK_CARD_KEYS:
         if key in pred and pred.get(key) is not None:
             snap[key] = pred.get(key)
+    metadata_only = {
+        'event_date', 'start_time', 'game_time', 'published_at', 'nfl_game_type',
+        'book_odds_source', 'book_moneyline_source', 'book_provider',
+        'spread_price_home', 'spread_price_away', 'total_over_price', 'total_under_price',
+    }
+    if not any(key not in metadata_only for key in snap):
+        return None
+    if snap:
+        snap.setdefault('published_at', captured.isoformat())
     return snap or None
 
 
@@ -31302,7 +31349,7 @@ def _persist_lock_card_json(cursor, sport, pred) -> bool:
     """Write the full card face once. Never overwrite."""
     if pred is None or pred.get('home_score') is not None:
         return False
-    if sport == 'NCAAW' and any(
+    if sport in ('NCAAW', 'NCAAB') and any(
         _to_float_safe(pred.get(key)) is None
         for key in ('glicko2_prob', 'trueskill_prob', 'elo_prob', 'xgb_prob', 'ensemble_prob')
     ):
@@ -36721,7 +36768,7 @@ def _persist_upcoming_prediction_row(cursor, sport, pred) -> bool:
         return False
     if pred.get('home_score') is not None:
         return False
-    if sport == 'NCAAW' and any(
+    if sport in ('NCAAW', 'NCAAB') and any(
         _to_float_safe(pred.get(key)) is None
         for key in ('glicko2_prob', 'trueskill_prob', 'elo_prob', 'xgb_prob', 'ensemble_prob')
     ):
@@ -37206,6 +37253,7 @@ def get_upcoming_predictions__ncaaf(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -39137,6 +39185,7 @@ def get_upcoming_predictions__mlb(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -41019,6 +41068,7 @@ def get_upcoming_predictions__nhl(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -42897,6 +42947,7 @@ def get_upcoming_predictions__nba(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -44450,6 +44501,79 @@ def get_upcoming_predictions__nba(sport, days=365, _force_rebuild=False):
     return predictions
 
 
+
+def _store_ncaab_missing_rating_models(game) -> bool:
+    """Write Grinder2 and Takedown when an NCAAB card locked without them.
+
+    Uses the same rating file that already matches the stored Dec 12 and
+    Dec 17 percents. Only NULL columns are written. Edge, XSharp, and
+    Sharp Consensus stay as locked.
+    """
+    if not isinstance(game, dict):
+        return False
+    if (
+        _to_float_safe(game.get('stored_glicko_prob')) is not None
+        and _to_float_safe(game.get('stored_trueskill_prob')) is not None
+    ):
+        return False
+    gid = game.get('game_id')
+    home = game.get('home_team_id') or game.get('home_team_name')
+    away = game.get('away_team_id') or game.get('away_team_name')
+    if not gid or not home or not away:
+        return False
+    gdate = str(game.get('game_date') or '')[:10] or None
+    try:
+        v2 = get_v2_prediction('NCAAB', home, away, gdate)
+    except Exception:
+        v2 = None
+    if not v2:
+        return False
+
+    def _frac(val):
+        n = _to_float_safe(val)
+        if n is None:
+            return None
+        if abs(n) > 1.0:
+            n = n / 100.0
+        if n < 0.0 or n > 1.0:
+            return None
+        return round(n, 4)
+
+    g2 = _frac(v2.get('glicko2_prob'))
+    ts = _frac(v2.get('trueskill_prob'))
+    if g2 is None or ts is None:
+        return False
+    g2_pct = round(g2 * 100, 1)
+    ts_pct = round(ts * 100, 1)
+    try:
+        conn = get_db_connection()
+        conn.execute(
+            "UPDATE predictions SET "
+            "glicko_home_prob = COALESCE(glicko_home_prob, ?), "
+            "trueskill_home_prob = COALESCE(trueskill_home_prob, ?), "
+            "lock_card_json = CASE WHEN json_valid(lock_card_json) THEN json_set("
+            "lock_card_json, "
+            "'$.glicko2_prob', COALESCE(json_extract(lock_card_json, '$.glicko2_prob'), ?), "
+            "'$.trueskill_prob', COALESCE(json_extract(lock_card_json, '$.trueskill_prob'), ?)"
+            ") ELSE lock_card_json END "
+            "WHERE sport = 'NCAAB' AND game_id = ? "
+            "AND (glicko_home_prob IS NULL OR trueskill_home_prob IS NULL)",
+            (g2, ts, g2_pct, ts_pct, gid),
+        )
+        conn.commit()
+        conn.close()
+    except Exception as exc:
+        logger.debug("NCAAB missing Grinder2/Takedown store failed: %s", exc)
+        return False
+    if _to_float_safe(game.get('stored_glicko_prob')) is None:
+        game['stored_glicko_prob'] = g2
+        game['glicko2_prob'] = g2
+    if _to_float_safe(game.get('stored_trueskill_prob')) is None:
+        game['stored_trueskill_prob'] = ts
+        game['trueskill_prob'] = ts
+    return True
+
+
 def get_upcoming_predictions__ncaab(sport, days=365, _force_rebuild=False):
     """Get a sport's near-term prediction slate (recent finals + upcoming games).
     
@@ -44828,6 +44952,7 @@ def get_upcoming_predictions__ncaab(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -45526,14 +45651,21 @@ def get_upcoming_predictions__ncaab(sport, days=365, _force_rebuild=False):
                     xgb_prob = _fp_xgb
                 if _fp_ens is not None:
                     ensemble_prob = _fp_ens
+                if sport == 'NCAAB' and (_fp_g2 is None or _fp_ts is None):
+                    # Dec 13–16 locked with Edge and XSharp only. Fill the two
+                    # blank rating models from the same file that published
+                    # Dec 12 and Dec 17. Do not move the locked pick.
+                    _store_ncaab_missing_rating_models(game)
+                    _fp_g2 = _to_float_safe(game.get('stored_glicko_prob'))
+                    _fp_ts = _to_float_safe(game.get('stored_trueskill_prob'))
                 if _fp_g2 is not None:
                     game['glicko2_prob'] = _fp_g2
-                elif _fp_ens is not None and sport not in ('MLB', 'NCAAF'):
+                elif _fp_ens is not None and sport not in ('MLB', 'NCAAF', 'NCAAB'):
                     # MLB/NCAAF first-write often omitted G2/TD — leave room for display fill.
                     game['glicko2_prob'] = None
                 if _fp_ts is not None:
                     game['trueskill_prob'] = _fp_ts
-                elif _fp_ens is not None and sport not in ('MLB', 'NCAAF'):
+                elif _fp_ens is not None and sport not in ('MLB', 'NCAAF', 'NCAAB'):
                     game['trueskill_prob'] = None
             
             # Add predictions to game dict
@@ -46745,6 +46877,7 @@ def get_upcoming_predictions__ncaaw(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -47546,6 +47679,9 @@ def get_upcoming_predictions__ncaaw(sport, days=365, _force_rebuild=False):
             game_dict['xgb_total'] = None
             _apply_stored_markets_to_card(game_dict)
             _apply_lock_card_snapshot(game_dict)
+            if sport == 'NCAAW' and _has_published_markets:
+                from sports.NCAAW import attach_upcoming_pl_projection
+                attach_upcoming_pl_projection(game_dict, sport, _score_predictor_instance)
             # Puck-line (NHL) or raw-spread (other sports) display fields
             game_dict['puck_line_fav_prob'] = None
             game_dict['puck_line_dog_prob'] = None
@@ -48651,6 +48787,7 @@ def get_upcoming_predictions__wnba(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -50539,6 +50676,7 @@ def get_upcoming_predictions__cfl(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -52411,6 +52549,7 @@ def get_upcoming_predictions__soccer(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -54283,6 +54422,7 @@ def get_upcoming_predictions__tennis(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -56155,6 +56295,7 @@ def get_upcoming_predictions__ufc(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -58027,6 +58168,7 @@ def get_upcoming_predictions__golf(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -59906,6 +60048,7 @@ def get_upcoming_predictions(sport, days=365, _force_rebuild=False):
                         'home_score': home_score,
                         'away_score': away_score,
                         'league': league_name or sport,
+                        **_scoreboard_posted_odds(competition),
                     })
             except Exception as e:
                 logger.debug(f"Error fetching {sport} range {start_str}-{end_str}: {e}")
@@ -71133,6 +71276,18 @@ def _build_season_performance_summary(
             xsharp_label='XSharp',
             pl_label='Prediction Lab',
         )
+    _pl_sp_label, _pl_sp_pct, _pl_sp_wins, _pl_sp_gr = _pinned_market_side(
+        st, 'pl_spread', 'Prediction Lab',
+    )
+    _xs_sp_label, _xs_sp_pct, _xs_sp_wins, _xs_sp_gr = _pinned_market_side(
+        st, 'spread', 'XSharp',
+    )
+    _pl_ou_label, _pl_ou_pct, _pl_ou_wins, _pl_ou_gr = _pinned_market_side(
+        st, 'pl_total', 'Prediction Lab',
+    )
+    _xs_ou_label, _xs_ou_pct, _xs_ou_wins, _xs_ou_gr = _pinned_market_side(
+        st, 'total', 'XSharp',
+    )
     return {
         'ml_total': ml_total,
         'ml_correct': ml_correct,
@@ -71149,6 +71304,22 @@ def _build_season_performance_summary(
         'ou_pct': ou_pct,
         'ou_model_label': ou_label,
         'ou_note': None,
+        'pl_spread_label': 'Prediction Lab Spread',
+        'pl_spread_graded': _pl_sp_gr,
+        'pl_spread_covered': _pl_sp_wins,
+        'pl_spread_pct': _pl_sp_pct,
+        'xs_spread_label': 'XSharp Spread',
+        'xs_spread_graded': _xs_sp_gr,
+        'xs_spread_covered': _xs_sp_wins,
+        'xs_spread_pct': _xs_sp_pct,
+        'pl_ou_label': 'Prediction Lab Over/Under',
+        'pl_ou_graded': _pl_ou_gr,
+        'pl_ou_correct': _pl_ou_wins,
+        'pl_ou_pct': _pl_ou_pct,
+        'xs_ou_label': 'XSharp Over/Under',
+        'xs_ou_graded': _xs_ou_gr,
+        'xs_ou_correct': _xs_ou_wins,
+        'xs_ou_pct': _xs_ou_pct,
         'scope_label': scope_label,
         'games_expected': games_expected,
         'games_in_scope': games_in_scope,
@@ -71312,6 +71483,37 @@ def _tally_spread_total(games):
     for d in [spread, total]:
         d['accuracy'] = _record_accuracy_pct(d['correct'], max(0, d['total'] - d['correct']))
     return spread, total
+
+
+def _tally_bool(games, key):
+    """Count one stored grade. Games without that grade are left out."""
+    bucket = {'correct': 0, 'total': 0, 'pushes': 0}
+    for g in games or []:
+        if not isinstance(g, dict) or g.get('skip_grading'):
+            continue
+        val = g.get(key)
+        if val is None:
+            continue
+        bucket['total'] += 1
+        if val:
+            bucket['correct'] += 1
+    bucket['accuracy'] = _record_accuracy_pct(
+        bucket['correct'], max(0, bucket['total'] - bucket['correct']),
+    )
+    return bucket
+
+
+def _attach_both_model_lines(tally, games):
+    """XSharp spread and Prediction Lab total beside the tiles already on the board.
+
+    The existing spread tile stays Prediction Lab (with its current fallback).
+    The existing total tile stays XSharp. These two keys are the other line.
+    """
+    if not isinstance(tally, dict):
+        return tally
+    tally['xs_spread'] = _tally_bool(games, 'spread_correct')
+    tally['pl_total'] = _tally_bool(games, 'pl_total_correct')
+    return tally
 
 
 def _pct_from_wl(wins, graded):
@@ -71636,6 +71838,7 @@ def compute_daily_model_tally__ncaaf(daily_results, target_date, sport=None):
     sp, ou = _ncaaf_published_line_tally(games) if (sport or '').upper() == 'NCAAF' else _tally_spread_total(games)
     tally['spread'] = sp
     tally['total_ou'] = ou
+    _attach_both_model_lines(tally, games)
     return tally
 
 
@@ -71661,6 +71864,7 @@ def compute_daily_model_tally(daily_results, target_date, sport=None):
     sp, ou = _tally_spread_total(games)
     tally['spread'] = sp
     tally['total_ou'] = ou
+    _attach_both_model_lines(tally, games)
     return tally
 
 
@@ -71708,6 +71912,7 @@ def compute_model_tally_for_range__ncaaf(daily_results, start_date=None, end_dat
     sp, ou = _ncaaf_published_line_tally(all_games) if (sport or '').upper() == 'NCAAF' else _tally_spread_total(all_games)
     tally['spread'] = sp
     tally['total_ou'] = ou
+    _attach_both_model_lines(tally, all_games)
     return tally
 
 
@@ -71731,6 +71936,7 @@ def compute_model_tally_for_range(daily_results, start_date=None, end_date=None,
     sp, ou = _tally_spread_total(all_games)
     tally['spread'] = sp
     tally['total_ou'] = ou
+    _attach_both_model_lines(tally, all_games)
     return tally
 
 
@@ -71748,135 +71954,13 @@ def _roi_entry():
     }
 
 def compute_roi_for_range(daily_results, start_date=None, end_date=None):
-    """Flat unit performance tracker: Win = +1u, Loss = -1u, Push = 0u.
-    No sportsbook odds used. Every graded pick is 1 unit risked."""
-    summary = {
-        "moneyline": _roi_entry(),
-        "spread": _roi_entry(),
-        "total": _roi_entry(),
-    }
-    for date_key, day_data in daily_results.items():
-        if not _date_in_range(date_key, start_date, end_date):
-            continue
-        for g in day_data.get("games", []):
-            if g.get("skip_grading"):
-                continue
-            home_score = g.get("home_score")
-            away_score = g.get("away_score")
-            if home_score is None or away_score is None:
-                continue
-
-            # Moneyline: same pick + grade as the face (ens_correct when present).
-            # Soccer draws are losses both ways — not pushes.
-            ens_correct = g.get("ens_correct")
-            ens_prob = g.get("ens_prob")
-            entry = summary["moneyline"]
-            if ens_correct is not None:
-                entry["units_risked"] += 1
-                entry["graded"] += 1
-                if ens_correct:
-                    entry["wins"] += 1
-                    entry["units_won"] += 1.0
-                else:
-                    entry["losses"] += 1
-                    entry["units_won"] -= 1.0
-            elif ens_prob is not None:
-                pick_home = ens_prob >= 50
-                home_win = home_score > away_score
-                if home_score == away_score:
-                    home_win = None
-                if home_win is None:
-                    entry["pushes"] += 1
-                else:
-                    entry["units_risked"] += 1
-                    entry["graded"] += 1
-                    correct = (pick_home and home_win) or ((not pick_home) and (not home_win))
-                    if correct:
-                        entry["wins"] += 1
-                        entry["units_won"] += 1.0
-                    else:
-                        entry["losses"] += 1
-                        entry["units_won"] -= 1.0
-
-            # Spread: prefer PL face flag so ROI matches Season Performance.
-            pl_spread_correct = g.get("pl_spread_correct")
-            spread_pick = g.get("spread_pick")
-            spread_correct = g.get("spread_correct")
-            if pl_spread_correct is not None:
-                entry = summary["spread"]
-                entry["units_risked"] += 1
-                entry["graded"] += 1
-                if pl_spread_correct is True:
-                    entry["wins"] += 1
-                    entry["units_won"] += 1.0
-                else:
-                    entry["losses"] += 1
-                    entry["units_won"] -= 1.0
-            elif spread_pick and spread_pick != "PUSH" and spread_correct is not None:
-                entry = summary["spread"]
-                entry["units_risked"] += 1
-                entry["graded"] += 1
-                if spread_correct is True:
-                    entry["wins"] += 1
-                    entry["units_won"] += 1.0
-                else:
-                    entry["losses"] += 1
-                    entry["units_won"] -= 1.0
-            elif spread_pick == "PUSH":
-                summary["spread"]["pushes"] += 1
-
-            # Total (O/U): flat +1u win, -1u loss
-            total_pick = g.get("total_pick")
-            total_correct = g.get("total_correct")
-            if total_pick and total_pick != "PUSH" and total_correct is not None:
-                entry = summary["total"]
-                entry["units_risked"] += 1
-                entry["graded"] += 1
-                if total_correct is True:
-                    entry["wins"] += 1
-                    entry["units_won"] += 1.0
-                else:
-                    entry["losses"] += 1
-                    entry["units_won"] -= 1.0
-            elif total_pick == "PUSH":
-                summary["total"]["pushes"] += 1
-    for entry in summary.values():
-        if entry["units_risked"] > 0:
-            entry["roi_pct"] = round((entry["units_won"] / entry["units_risked"]) * 100, 2)
-        else:
-            if entry["graded"] == 0:
-                entry["reason"] = "No graded picks in range."
-    return summary
+    """Monetary return at recorded prices; unpriced outcomes are not +1u wins."""
+    from results_roi import legacy_range
+    return legacy_range(daily_results, start_date, end_date)
 
 def _align_roi_entry_flat(entry, wins, graded, pushes=0):
-    """Overwrite one ROI market entry with flat +1/-1 units from a W-L sample."""
-    try:
-        w = int(wins or 0)
-        n = int(graded or 0)
-        p = int(pushes or 0)
-    except (TypeError, ValueError):
-        return entry
-    if n <= 0:
-        return entry
-    decided = max(0, n - max(0, p))
-    w = min(max(0, w), decided)
-    l = max(0, decided - w)
-    units = float(w - l)
-    out = dict(entry or {})
-    out.update(
-        {
-            "wins": w,
-            "losses": l,
-            "pushes": max(0, p),
-            "graded": decided,
-            "units_risked": decided,
-            "units_won": units,
-            "missing_odds": 0,
-            "reason": None,
-            "roi_pct": round((units / decided) * 100, 2) if decided else None,
-        }
-    )
-    return out
+    """A win-loss record cannot overwrite odds-priced monetary returns."""
+    return entry
 
 
 def _align_roi_moneyline_to_season_perf(roi_total, season_perf):
@@ -71907,65 +71991,17 @@ def _align_roi_moneyline_to_season_perf(roi_total, season_perf):
 
 
 def build_roi_cards(roi_daily, roi_weekly, roi_total, *, win_pct_primary: bool = False):
-    if not win_pct_primary:
-        try:
-            win_pct_primary = _sport_variant.current_sport() in ('nfl', 'ncaaf', 'ncaab', 'ncaaw', 'nba', 'nhl', 'mlb', 'wnba', 'cfl')
-        except Exception:
-            pass
-
-    def _format_entry(entry):
-        if not entry:
-            return {"roi": "—", "detail": "—"}
-        if entry.get("roi_pct") is None and not win_pct_primary:
-            return {"roi": "—", "detail": entry.get("reason") or "—"}
-        units = entry.get("units_won", 0.0)
-        wins = int(entry.get("wins", 0) or 0)
-        losses = int(entry.get("losses", 0) or 0)
-        pushes = int(entry.get("pushes", 0) or 0)
-        graded = wins + losses
-        if win_pct_primary:
-            if graded <= 0:
-                return {"roi": "—", "detail": entry.get("reason") or "—"}
-            pct = round(wins / graded * 100, 1)
-            detail = f"{wins}-{losses}-{pushes}, {units:+.2f}u"
-            return {"roi": f"{pct}%", "detail": detail}
-        return {
-            "roi": f"{entry['roi_pct']}%",
-            "detail": f"{wins}-{losses}-{pushes}, {units:+.2f}u",
-        }
-    cards = {
-        "moneyline": {
-            "daily": _format_entry(roi_daily.get("moneyline") if roi_daily else None),
-            "weekly": _format_entry(roi_weekly.get("moneyline") if roi_weekly else None),
-            "total": _format_entry(roi_total.get("moneyline") if roi_total else None),
-        },
-        "spread": {
-            "daily": _format_entry(roi_daily.get("spread") if roi_daily else None),
-            "weekly": _format_entry(roi_weekly.get("spread") if roi_weekly else None),
-            "total": _format_entry(roi_total.get("spread") if roi_total else None),
-        },
-        "total": {
-            "daily": _format_entry(roi_daily.get("total") if roi_daily else None),
-            "weekly": _format_entry(roi_weekly.get("total") if roi_weekly else None),
-            "total": _format_entry(roi_total.get("total") if roi_total else None),
-        },
-    }
-    try:
-        import nba_book_roi
-        week_labels = nba_book_roi.take_week_book() or {}
-    except Exception:
-        week_labels = {}
-    for market, key in (("moneyline", "ensemble"), ("spread", "spread"), ("total", "total_ou")):
-        text = week_labels.get(key) if isinstance(week_labels, dict) else None
-        block = (cards.get(market) or {}).get("weekly")
-        if text and isinstance(block, dict):
-            block["book_roi"] = text
-            detail = str(block.get("detail") or "")
-            # Flat units (+66.00u) are not the book return. Keep the record
-            # and show the book ROI on the next line.
-            if detail.endswith("u") and ", " in detail:
-                block["detail"] = detail.rsplit(", ", 1)[0]
-    return cards
+    """Keep monetary ROI separate from accuracy, including on team-sport tiles."""
+    def format_entry(entry):
+        if not entry or entry.get('roi_pct') is None:
+            return {'roi': 'N/A', 'detail': (entry or {}).get('reason') or 'Recorded prices unavailable.'}
+        record = f"{entry.get('wins', 0)}-{entry.get('losses', 0)}-{entry.get('pushes', 0)}"
+        return {'roi': f"{entry['roi_pct']:+.2f}%",
+                'detail': f"{record}, {entry.get('units_won', 0):+.2f}u ({entry.get('units_risked', 0)} priced bets)"}
+    return {market: {'daily': format_entry((roi_daily or {}).get(market)),
+                     'weekly': format_entry((roi_weekly or {}).get(market)),
+                     'total': format_entry((roi_total or {}).get(market))}
+            for market in ('moneyline', 'spread', 'total')}
 
 
 def _fill_nfl_weekly_efficiency(weekly_results):
@@ -73784,8 +73820,7 @@ DAILY_RESULTS_TEMPLATE = BASE_TEMPLATE.replace(
         <div class="league-slider">
             <div class="league-badges" id="leagueBubbles">
                 {% for lg in soccer_leagues %}
-                <a class="league-pill {% if lg.active %}active{% endif %}" href="{{ lg.url }}">{{ lg.name }}{% if lg.count is defined and lg.count %}<span class="league-pill-count">{{ lg.count }}</span>{% endif %}</a>
-                {% endfor %}
+                <a class="league-pill {% if lg.active %}active{% endif %}" href="{{ lg.url }}">{{ lg.name }}{% if lg._today_tomorrow %}{% if lg._today_tomorrow.today > 0 %}<span class="league-pill-today">{{ lg._today_tomorrow.today }}</span>{% elif lg._today_tomorrow.tomorrow > 0 %}<span class="league-pill-tomorrow">{{ lg._today_tomorrow.tomorrow }}</span>{% endif %}{% else %}{% if lg.count is defined and lg.count %}<span class="league-pill-count">{{ lg.count }}</span>{% endif %}{% endif %}</a>                {% endfor %}
             </div>
         </div>
         {% endif %}
@@ -73856,6 +73891,32 @@ DAILY_RESULTS_TEMPLATE = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -73911,6 +73972,32 @@ DAILY_RESULTS_TEMPLATE = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -73993,6 +74080,14 @@ DAILY_RESULTS_TEMPLATE = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -74527,6 +74622,32 @@ DAILY_RESULTS_TEMPLATE__golf = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -74582,6 +74703,32 @@ DAILY_RESULTS_TEMPLATE__golf = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -74664,6 +74811,14 @@ DAILY_RESULTS_TEMPLATE__golf = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -75197,6 +75352,32 @@ DAILY_RESULTS_TEMPLATE__ufc = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -75252,6 +75433,32 @@ DAILY_RESULTS_TEMPLATE__ufc = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -75334,6 +75541,14 @@ DAILY_RESULTS_TEMPLATE__ufc = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -75867,6 +76082,32 @@ DAILY_RESULTS_TEMPLATE__tennis = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -75922,6 +76163,32 @@ DAILY_RESULTS_TEMPLATE__tennis = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -76004,6 +76271,14 @@ DAILY_RESULTS_TEMPLATE__tennis = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -76537,6 +76812,32 @@ DAILY_RESULTS_TEMPLATE__soccer = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -76592,6 +76893,32 @@ DAILY_RESULTS_TEMPLATE__soccer = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -76674,6 +77001,14 @@ DAILY_RESULTS_TEMPLATE__soccer = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -77207,6 +77542,32 @@ DAILY_RESULTS_TEMPLATE__cfl = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -77262,6 +77623,32 @@ DAILY_RESULTS_TEMPLATE__cfl = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -77344,6 +77731,14 @@ DAILY_RESULTS_TEMPLATE__cfl = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -77877,6 +78272,32 @@ DAILY_RESULTS_TEMPLATE__wnba = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -77932,6 +78353,32 @@ DAILY_RESULTS_TEMPLATE__wnba = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -78014,6 +78461,14 @@ DAILY_RESULTS_TEMPLATE__wnba = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -78547,6 +79002,32 @@ DAILY_RESULTS_TEMPLATE__ncaaw = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -78602,6 +79083,32 @@ DAILY_RESULTS_TEMPLATE__ncaaw = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -78684,6 +79191,14 @@ DAILY_RESULTS_TEMPLATE__ncaaw = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -79217,6 +79732,32 @@ DAILY_RESULTS_TEMPLATE__ncaab = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -79272,6 +79813,32 @@ DAILY_RESULTS_TEMPLATE__ncaab = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -79354,6 +79921,14 @@ DAILY_RESULTS_TEMPLATE__ncaab = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -79887,6 +80462,32 @@ DAILY_RESULTS_TEMPLATE__nba = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -79942,6 +80543,32 @@ DAILY_RESULTS_TEMPLATE__nba = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -80024,6 +80651,14 @@ DAILY_RESULTS_TEMPLATE__nba = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -80557,6 +81192,32 @@ DAILY_RESULTS_TEMPLATE__nhl = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -80612,6 +81273,32 @@ DAILY_RESULTS_TEMPLATE__nhl = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -80694,6 +81381,14 @@ DAILY_RESULTS_TEMPLATE__nhl = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -81227,6 +81922,32 @@ DAILY_RESULTS_TEMPLATE__mlb = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -81282,6 +82003,32 @@ DAILY_RESULTS_TEMPLATE__mlb = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -81364,6 +82111,14 @@ DAILY_RESULTS_TEMPLATE__mlb = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -81897,6 +82652,32 @@ DAILY_RESULTS_TEMPLATE__ncaaf = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if daily_tally.xs_spread is defined and daily_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if daily_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.xs_spread.accuracy is none %}#94a3b8{% elif daily_tally.xs_spread.accuracy >= 52 %}#067647{% elif daily_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.xs_spread.accuracy is not none %}{{ daily_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.xs_spread.correct }}-{{ daily_tally.xs_spread.total - daily_tally.xs_spread.correct }}</div>
+                    {% if daily_tally.xs_spread.book_roi %}<div class="daily-rec">{{ daily_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if daily_tally.pl_total is defined and daily_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if daily_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if daily_tally.pl_total.accuracy is none %}#94a3b8{% elif daily_tally.pl_total.accuracy >= 52 %}#067647{% elif daily_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if daily_tally.pl_total.accuracy is not none %}{{ daily_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ daily_tally.pl_total.correct }}-{{ daily_tally.pl_total.total - daily_tally.pl_total.correct }}</div>
+                    {% if daily_tally.pl_total.book_roi %}<div class="daily-rec">{{ daily_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -81952,6 +82733,32 @@ DAILY_RESULTS_TEMPLATE__ncaaf = BASE_TEMPLATE.replace(
                     <div class="daily-rec">no O/U data</div>
                     {% endif %}
                 </div>
+                {% if weekly_tally.xs_spread is defined and weekly_tally.xs_spread.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(251,191,36,0.4);">
+                    <div class="daily-model">XSharp Spread</div>
+                    {% if weekly_tally.xs_spread.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.xs_spread.accuracy is none %}#94a3b8{% elif weekly_tally.xs_spread.accuracy >= 52 %}#067647{% elif weekly_tally.xs_spread.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.xs_spread.accuracy is not none %}{{ weekly_tally.xs_spread.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.xs_spread.correct }}-{{ weekly_tally.xs_spread.total - weekly_tally.xs_spread.correct }}</div>
+                    {% if weekly_tally.xs_spread.book_roi %}<div class="daily-rec">{{ weekly_tally.xs_spread.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no spread data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                {% if weekly_tally.pl_total is defined and weekly_tally.pl_total.total > 0 %}
+                <div class="daily-tally-card" style="border:1px solid rgba(139,92,246,0.4);">
+                    <div class="daily-model">Prediction Lab Over/Under</div>
+                    {% if weekly_tally.pl_total.total > 0 %}
+                    <div class="daily-acc" style="color:{% if weekly_tally.pl_total.accuracy is none %}#94a3b8{% elif weekly_tally.pl_total.accuracy >= 52 %}#067647{% elif weekly_tally.pl_total.accuracy >= 48 %}#fbbf24{% else %}#D93025{% endif %};">{% if weekly_tally.pl_total.accuracy is not none %}{{ weekly_tally.pl_total.accuracy }}%{% else %}—{% endif %}</div>
+                    <div class="daily-rec">{{ weekly_tally.pl_total.correct }}-{{ weekly_tally.pl_total.total - weekly_tally.pl_total.correct }}</div>
+                    {% if weekly_tally.pl_total.book_roi %}<div class="daily-rec">{{ weekly_tally.pl_total.book_roi }}</div>{% endif %}
+                    {% else %}
+                    <div class="daily-acc" style="color:#94a3b8;">—</div>
+                    <div class="daily-rec">no O/U data</div>
+                    {% endif %}
+                </div>
+                {% endif %}
             </div>
             {% endif %}
         </div>
@@ -82034,6 +82841,14 @@ DAILY_RESULTS_TEMPLATE__ncaaf = BASE_TEMPLATE.replace(
                     {% endif %}
                 </div>
             </div>
+            {% if sp and sp.pl_spread_label is defined %}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+                {% if sp.pl_spread_graded and sp.pl_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Spread</div><div class="daily-acc">{{ sp.pl_spread_pct }}%</div><div class="daily-rec">{{ sp.pl_spread_covered }}-{{ sp.pl_spread_graded - sp.pl_spread_covered }}</div>{% if sp.pl_spread_roi %}<div class="daily-rec">{{ sp.pl_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_spread_graded and sp.xs_spread_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Spread</div><div class="daily-acc">{{ sp.xs_spread_pct }}%</div><div class="daily-rec">{{ sp.xs_spread_covered }}-{{ sp.xs_spread_graded - sp.xs_spread_covered }}</div>{% if sp.xs_spread_roi %}<div class="daily-rec">{{ sp.xs_spread_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.pl_ou_graded and sp.pl_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">Prediction Lab Over/Under</div><div class="daily-acc">{{ sp.pl_ou_pct }}%</div><div class="daily-rec">{{ sp.pl_ou_correct }}-{{ sp.pl_ou_graded - sp.pl_ou_correct }}</div>{% if sp.pl_ou_roi %}<div class="daily-rec">{{ sp.pl_ou_roi }}</div>{% endif %}</div>{% endif %}
+                {% if sp.xs_ou_graded and sp.xs_ou_graded > 0 %}<div class="daily-tally-card"><div class="daily-model">XSharp Over/Under</div><div class="daily-acc">{{ sp.xs_ou_pct }}%</div><div class="daily-rec">{{ sp.xs_ou_correct }}-{{ sp.xs_ou_graded - sp.xs_ou_correct }}</div>{% if sp.xs_ou_roi %}<div class="daily-rec">{{ sp.xs_ou_roi }}</div>{% endif %}</div>{% endif %}
+            </div>
+            {% endif %}
             <div style="border-top:1px solid rgba(15,23,42,0.12);padding-top:12px;"></div>
         </div>
 
@@ -112599,26 +113414,6 @@ def sport_results__ncaaf(sport):
                     g._pl_results_from_disk = False
                 except Exception:
                     pass
-            elif _hit and sport == "NCAAF" and (
-                _ncaaf_results_html_misses_latest_final(_hit)
-                or _ncaaf_results_week_ends_before_yesterday(_hit)
-                or _ncaaf_results_season_market_blank(_hit)
-            ):
-                # Serve the saved page now; rebuild off-request so visitors
-                # never sit on a 5–30s spinner for a stale night.
-                try:
-                    from isolate_checker_fixes import _schedule_served_refresh
-
-                    _schedule_served_refresh(results_serve_key(
-                        sport,
-                        (request.args.get("view") or "").strip().lower(),
-                        (request.args.get("market") or "").strip().lower(),
-                        (request.args.get("league") or "").strip().lower(),
-                        (request.args.get("region") or "").strip().lower(),
-                        (request.args.get("week") or "").strip().lower(),
-                    ))
-                except Exception:
-                    pass
             if _hit:
                 return _hit
         except Exception:
@@ -113727,6 +114522,8 @@ def sport_results__ncaaf(sport):
             )
             soccer_leagues = None
             if sport == 'SOCCER':
+                if soccer_league_counts is None:
+                    soccer_league_counts = {}
                 _all_count = sum(soccer_league_counts.values())
                 _live_ui = soccer_live_names if selected_region == 'live' else None
                 _region_leagues = soccer_leagues_for_region(
@@ -113744,6 +114541,7 @@ def sport_results__ncaaf(sport):
                             + (f"{'&' if selected_region else '?'}week={_soc_week_q}")
                         ),
                         'count': _all_count,
+                        '_today_tomorrow': _soccer_get_today_tomorrow_counts(conn),
                     }
                 ] + [
                     {
@@ -113756,6 +114554,7 @@ def sport_results__ncaaf(sport):
                             + f"&week={_soc_week_q}"
                         ),
                         'count': soccer_league_counts.get(lg, 0),
+                        '_today_tomorrow': _soccer_get_today_tomorrow_counts(conn, lg),
                     }
                     for lg in _region_leagues
                 ]
@@ -115190,6 +115989,12 @@ def sport_results__nhl(sport):
                 ):
                     _hit = ''
             if _hit:
+                if sport == 'NHL':
+                    try:
+                        from isolate_checker_fixes import nhl_fill_season_performance_tiles
+                        _hit = nhl_fill_season_performance_tiles(_hit)
+                    except Exception:
+                        pass
                 return _hit
         except Exception:
             pass
@@ -115617,6 +116422,12 @@ def sport_results__nhl(sport):
                     )
                     roi_total = compute_roi_for_range(season_daily, None, None)
                     _remember_season_board('NHL', overall_stats, _st_stats)
+
+                try:
+                    from isolate_checker_fixes import nhl_fill_blank_season_perf
+                    season_perf = nhl_fill_blank_season_perf(season_perf, DATABASE)
+                except Exception:
+                    pass
 
                 if (
                     not snapshot_stats
@@ -128778,6 +129589,8 @@ def get_upcoming_api_games_for_spreads(sport, days_ahead=7):
             
             try:
                 url = f"{ESPN_ENDPOINTS[sport]}?dates={date_str}"
+                from espn_full_slate import full_scoreboard_url
+                url = full_scoreboard_url(url)
                 response = requests.get(url, timeout=10)
                 response.raise_for_status()
                 data = response.json()
@@ -130419,7 +131232,6 @@ BLOG_ARCHIVE_TEMPLATE = """{% extends "base.html" %}
         .blog-page .posts .meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;color:#64748b;font-size:0.84rem;font-weight:700}
         .blog-page .posts .tag{background:#f8fafc;border:1px solid rgba(15,23,42,0.12);color:#0f172a;border-radius:999px;padding:2px 8px;font-size:0.72rem;font-weight:900;text-transform:uppercase}
         .blog-page .back{display:inline-flex;margin-bottom:24px}
-        #soro-blog{min-height:480px;margin-top:8px}
         .blog-section{margin-top:40px}
         .blog-section-title{font-size:1.35rem;color:#0f172a;margin:0 0 16px;padding-bottom:10px;border-bottom:2px solid rgba(15,23,42,0.08)}
         .news-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
@@ -130452,11 +131264,6 @@ BLOG_ARCHIVE_TEMPLATE = """{% extends "base.html" %}
         <h1>Prediction Lab Blog</h1>
         <p class="sub">Original sports news and game recaps from Prediction Lab, with verified scores and links to the full source coverage.</p>
     </header>
-    <section class="blog-section" aria-label="Soro blog feed">
-        <h2 class="blog-section-title">Trending in Sports</h2>
-        <div id="soro-blog"></div>
-        <script src="https://app.trysoro.com/api/embed/7713f25e-b95b-4eb2-a414-ec63a136d16f" defer></script>
-    </section>
     {% include "partials/blog_news_cards.html" %}
     <section class="blog-section" aria-label="Prediction Lab articles">
         <h2 class="blog-section-title">Latest from Prediction Lab</h2>
@@ -131355,7 +132162,6 @@ def _next_cached_slate_date(sport: str, today_str: str) -> str:
         if isinstance(p, dict) and str(p.get('game_date') or p.get('date') or '')[:10] > today
     })
     return future[0] if future else ''
-
 
 def _preview_dates_for_sport(sport: str, today_dt) -> list[str]:
     today_str = today_dt.strftime('%Y-%m-%d') if hasattr(today_dt, 'strftime') else str(today_dt)[:10]
@@ -132507,6 +133313,14 @@ from navigation_compat import install as _install_navigation_compat
 _install_navigation_compat(app)
 from ncaaw_score_sync import start_worker as _start_ncaaw_scores, invalidate_site as _invalidate_ncaaw_scores
 _start_ncaaw_scores(app, DATABASE, lambda: _invalidate_ncaaw_scores(__import__('sys').modules[__name__]))
+
+
+from results_roi import install as _install_results_roi
+_install_results_roi(app, DATABASE)
+from model_disclosure_privacy import install as _install_model_privacy
+_install_model_privacy(app)
+from soccer_draw_labels import install as _install_soccer_draw_labels
+_install_soccer_draw_labels(app)
 
 
 if __name__ == '__main__':

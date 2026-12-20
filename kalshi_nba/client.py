@@ -132,5 +132,33 @@ def fetch_nba_game_markets(status: str = "open", page_limit: int = 200, max_page
     return fetch_game_markets(SERIES, status=status, page_limit=page_limit, max_pages=max_pages)
 
 
+def fetch_event_markets(
+    event_ticker: str,
+    status: str = "open",
+) -> list[dict]:
+    """All markets belonging to a single event, including nested spread/total contracts.
+
+    Uses the /events/{event_ticker} endpoint with with_nested_markets=true so we
+    see every contract Kalshi lists for that game (moneyline, spread, total, etc.)
+    rather than only the series-level moneyline markets.
+
+    Kalshi market status values are 'active', 'closed', etc. (not 'open'), so
+    we treat 'open' as a pass-through and let the API return what it has.
+    """
+    try:
+        data = get_json(f"/events/{event_ticker}", {"with_nested_markets": "true"})
+    except Exception:
+        return []
+    event = data.get("event") or {}
+    markets = event.get("markets") or []
+    out = []
+    for m in markets:
+        m_status = m.get("status") or ""
+        if status and status != "open" and m_status not in (status, "active"):
+            continue
+        out.append(m)
+    return out
+
+
 def exchange_status() -> dict:
     return get_json("/exchange/status")

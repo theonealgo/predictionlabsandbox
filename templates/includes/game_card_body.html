@@ -201,6 +201,8 @@
     {% set _face.soccer_draw = true %}
   {% elif _dp is not none and _fh is not none and _fa is not none and (_dp|float) >= (_fh|float) and (_dp|float) >= (_fa|float) %}
     {% set _face.soccer_draw = true %}
+  {% elif _pl_ah is not none and _pl_hh is not none and (_pl_ah|float) == (_pl_hh|float) %}
+    {% set _face.soccer_draw = true %}
   {% endif %}
 {% endif %}
 {% set _soccer_face_draw = _face.soccer_draw %}
@@ -539,6 +541,7 @@
         {% elif _picks_v2 %}
         <div class="pick-conf-title-row">
             <div class="pick-conf-title">Prediction Confidence (6-Model Consensus)</div>
+            {% if sport == 'SOCCER' and _soccer_face_draw %}<span class="pl-v2-draw-note" style="color:#1d4ed8;font-weight:800">Draw</span>{% endif %}
             {% set _favor_home = namespace(n=0) %}
             {% set _favor_away = namespace(n=0) %}
             {% for m in conf_models %}

@@ -89,6 +89,11 @@ def _http_json(url: str) -> Any | None:
             text = resp.read().decode()
         data = json.loads(text)
         _HTTP_TEXT_CACHE[url] = (_time.time(), text)
+        try:
+            from daily_slate_store import safe_record
+            safe_record(url, data)
+        except ImportError:
+            pass
         return data
     except (URLError, HTTPError, TimeoutError, OSError, json.JSONDecodeError):
         return None

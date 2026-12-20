@@ -43,9 +43,11 @@ def test_preview_copy_preserves_game_facts_and_original_archive():
         assert post[key] == source[key]
     assert post["canonical_path"] == public_article_path(source)
     assert source["slug"] in article_aliases(source)
-    assert post["sections"]["models"] == source["sections"]["models"]
+    assert post["sections"]["models"] == []
+    assert post["sections"]["markets"] == {}
+    assert post["sections"]["why"] == []
+    assert post["sections"]["consensus"] is None
     assert post["sections"]["game_info"] == source["sections"]["game_info"]
-    assert set(post["sections"]["markets"]) <= {"pl_proj", "xs_proj"}
     text = " ".join([post["title"], post["seo_title"], post["excerpt"], post["meta_description"],
                      *post["body"], *post["sections"]["intro"], *post["sections"]["why"],
                      post["sections"]["takeaway"], post["sections"]["disclaimer"]])
@@ -86,7 +88,9 @@ def test_public_blog_orders_soro_news_previews_and_has_only_article_links(admin)
     with app.test_request_context("/blog"):
         html = render_template_string(archive_template(), news_posts=[new], preview_posts=[old],
                                       current_user=SimpleNamespace(is_authenticated=admin, is_admin=admin))
-    assert html.index('id="soro-blog"') < html.index('id="sports-news"') < html.index("Latest from Prediction Lab")
+    assert 'id="soro-blog"' not in html
+    assert "Trending in Sports" not in html
+    assert html.index('id="sports-news"') < html.index("Latest from Prediction Lab")
     assert f'href="{new["canonical_path"]}"' in html
     assert f'href="{old["canonical_path"]}"' in html
     assert html.count(f'id="{new["slug"]}"') == 1
@@ -96,12 +100,8 @@ def test_public_blog_orders_soro_news_previews_and_has_only_article_links(admin)
     assert not COMMERCIAL.search(re.sub("<[^>]+>", "", html))
 
 
-def test_soro_embed_unchanged():
+def test_trending_embed_removed():
     template = archive_template()
-    start = template.index('<div id="soro-blog"')
-    stop = template.index("</script>", start) + len("</script>")
-    expected = (
-        '<div id="soro-blog"></div>\n'
-        '        <script src="https://app.trysoro.com/api/embed/7713f25e-b95b-4eb2-a414-ec63a136d16f" defer></script>'
-    )
-    assert template[start:stop] == expected
+    assert 'id="soro-blog"' not in template
+    assert "Trending in Sports" not in template
+    assert "app.trysoro.com" not in template

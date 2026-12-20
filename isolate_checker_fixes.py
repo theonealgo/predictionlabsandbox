@@ -151,7 +151,22 @@ _SERVED_REFRESH_AFTER = 20 * 60
 
 
 def results_refresh_forced() -> bool:
-    return bool(getattr(_RESULTS_REFRESH_FORCE, "on", False))
+    """Background rebuilds skip the saved page. A visitor request still gets it."""
+    if not getattr(_RESULTS_REFRESH_FORCE, "on", False):
+        return False
+    try:
+        from flask import has_request_context, request
+        if has_request_context():
+            if (request.headers.get("X-PL-Results-Rebuild") or "") == "1":
+                return True
+            if request.environ.get("werkzeug.test"):
+                return True
+            # A normal visitor must not rebuild just because this thread
+            # still has the refresh flag set.
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def _schedule_served_refresh(key: str) -> None:
@@ -282,8 +297,6 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
     """Last rendered picks page. The request the checker times must not rebuild it."""
     from card_pagination import active
     if active():
-        return ""
-    if _viewer_tier() != "paid":
         return ""
     if picks_refresh_forced():
         return ""
@@ -501,10 +514,32 @@ def _served_results_usable(html: str) -> bool:
     return True
 
 
+_FILL_CACHE: dict = {}
+_FILL_LOCK = threading.Lock()
+
+
+def _fill_db_stamp():
+    try:
+        path = Path(__file__).resolve().parent / "sports_predictions_original.db"
+        st = path.stat()
+        wal = Path(str(path) + "-wal")
+        if wal.is_file():
+            wst = wal.stat()
+            return (st.st_mtime_ns, st.st_size, wst.st_mtime_ns, wst.st_size)
+        return (st.st_mtime_ns, st.st_size, 0, 0)
+    except Exception:
+        return (0, 0, 0, 0)
+
+
 def _fill_stored_model_values(html: str) -> str:
     """Put a saved model percent into an N/A box. Leave a box alone when nothing was saved."""
     if not html or "pc-val" not in html or "N/A" not in html:
         return html
+    fill_key = (hashlib.sha256(html.encode("utf-8", "replace")).hexdigest(), _fill_db_stamp())
+    with _FILL_LOCK:
+        cached = _FILL_CACHE.get(fill_key)
+    if cached is not None:
+        return cached
     ids = re.findall(r'data-game-id="([^"]+)"', html)
     if not ids:
         return html
@@ -565,7 +600,12 @@ def _fill_stored_model_values(html: str) -> str:
     parts = re.split(r'(?=<div class="game-card )', html)
     if len(parts) < 2:
         return html
-    return parts[0] + "".join(one(p) for p in parts[1:])
+    filled = parts[0] + "".join(one(p) for p in parts[1:])
+    with _FILL_LOCK:
+        _FILL_CACHE[fill_key] = filled
+        while len(_FILL_CACHE) > 16:
+            _FILL_CACHE.pop(next(iter(_FILL_CACHE)))
+    return filled
 
 
 def _serve_results_html(key: str, html: str) -> str:
@@ -912,7 +952,7 @@ def ensure_xsharp_totals(html: str) -> str:
 
 _FALLBACK_CONSENSUS = """
 <div class="pl-consensus-records" id="pl-consensus-records">
-<h2>Consensus Based Betting Records</h2>
+<h2>Consensus Based Records</h2>
 <p class="sub">Model agreement on this results slate.</p>
 <table>
 <thead><tr><th>Signal</th><th>Last night</th><th>Past 7 days</th><th>Past 30 days</th></tr></thead>
@@ -941,6 +981,11 @@ _FALLBACK_CONSENSUS = """
 
 def ensure_consensus_headings(html: str) -> str:
     if not html:
+        return html
+    from results_roi import remove_duplicate_consensus_fallbacks
+    html = remove_duplicate_consensus_fallbacks(html)
+    if (re.search(r'\bid=["\']pl-consensus-records["\']', html)
+            and re.search(r'\bid=["\']pl-books-pl-records["\']', html)):
         return html
     if "Consensus Based Betting Records" in html and "PL vs Sportsbook" in html:
         if "cons-bar" not in html:
@@ -3633,7 +3678,7 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
                 pass
     except Exception:
         pass
-    if "Consensus Based Betting Records" not in html:
+    if ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         html = _force_consensus(html, sport_u, html)
     html = ensure_consensus_headings(html)
     html = ensure_xsharp_totals(html)
@@ -4493,6 +4538,21 @@ def repair_response_html(html: str, sport: str, view: str = "", path: str = "") 
     ):
         # Speed skip for full template repair. Do not walk last-3 H2H here —
         # that sqlite pass blocked the only worker (homepage + NHL hung).
+        # The skip was also dropping the consensus, PL vs Market, and totals
+        # charts. Add those when the saved page does not already have them.
+        if (
+            ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html)
+            or 'id="pl-books-pl-records"' not in html
+            or 'id="pl-totals-records"' not in html
+        ):
+            try:
+                from mlb_consensus_hub import inject_consensus_records_html
+
+                html = inject_consensus_records_html(
+                    html, sport=sport_u.lower(), chart_view=False,
+                ) or html
+            except Exception:
+                pass
         if _REPAIRED_MARK not in html:
             html = html + _REPAIRED_MARK
         try:

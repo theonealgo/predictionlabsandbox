@@ -61,7 +61,14 @@ def _http_json(url: str, *, timeout: float = 20.0, ssl_unverified: bool = False)
         if ssl_unverified:
             kwargs["context"] = ssl._create_unverified_context()
         with urlopen(req, **kwargs) as resp:
-            return json.loads(_decode_body(resp.read()).decode())
+            data = json.loads(_decode_body(resp.read()).decode())
+        if url == OFFICIAL_ROUNDS_URL:
+            try:
+                from daily_slate_store import safe_record_official_cfl
+                safe_record_official_cfl(data)
+            except ImportError:
+                pass
+        return data
     except (URLError, HTTPError, TimeoutError, OSError, json.JSONDecodeError):
         return None
 

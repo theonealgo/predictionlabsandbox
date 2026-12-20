@@ -217,11 +217,21 @@ class ReactShell:
 
     def _shell_html(self):
         try:
-            mtime = SHELL_FILE.stat().st_mtime
+            html = SHELL_FILE.read_text(encoding='utf-8')
+            stamp = [SHELL_FILE.stat().st_mtime]
+            # The shell inlines these stylesheets. A CSS edit must rebuild it,
+            # or phones keep the previous overflow rules until index.html changes.
+            for match in _STYLE_LINK.finditer(html):
+                css_path = ROOT / match.group(1).lstrip('/')
+                try:
+                    stamp.append(css_path.stat().st_mtime)
+                except OSError:
+                    stamp.append(0)
+            mtime = tuple(stamp)
         except OSError:
             return None
         if self._shell is None or mtime != self._shell_mtime:
-            self._shell = _inline_styles(SHELL_FILE.read_text(encoding='utf-8'))
+            self._shell = _inline_styles(html)
             self._shell_mtime = mtime
         return self._shell
 

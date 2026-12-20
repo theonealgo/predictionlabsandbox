@@ -23,7 +23,6 @@ function todayET() {
 
 function isOutOfSeason(sport) {
   if (sport.in_season === false || sport.status === 'off_season') return true;
-  if (sport.status === 'unsupported') return true;
   return false;
 }
 
@@ -98,10 +97,10 @@ export default function PropsNav({ address }) {
       <hr className="pl-nav-divider" />
       <nav className="pl-nav" aria-label="Out of season and predictions">
         {resting.length > 0 && (
-          <details className="pl-props-resting" open={resting.includes(league) || undefined}>
-            <summary className="pl-props-resting-title">Out of season ({resting.length})</summary>
+          <div className="pl-props-resting">
+            <div className="pl-props-resting-title">Out of season ({resting.length})</div>
             {resting.map(row)}
-          </details>
+          </div>
         )}
         <a href="/nba-predictions" className="pl-nav-group-link">
           <span>Back to predictions</span>

@@ -123,6 +123,8 @@ def _nav_note(status, count, fixtures, in_season):
             return f"{count} props · {fixtures} {_games_word(fixtures)}"
         return f"{count} props"
     if status == "no_fixtures":
+        if fixtures > 0:
+            return f"{fixtures} {_games_word(fixtures)} · no props yet"
         return "No games today"
     if status == "slate_started":
         if fixtures > 0:
@@ -134,11 +136,26 @@ def _nav_note(status, count, fixtures, in_season):
         return "No props yet"
     if status == "unsupported":
         return "Props not offered"
+    if status in ("unavailable", "error", "failed"):
+        return "Props unavailable"
     if status in ("building", "not_loaded") or count is None:
         return "Loading…"
     if fixtures > 0:
         return f"{fixtures} {_games_word(fixtures)}"
     return "No games today"
+
+
+def _prediction_count(database, league, day):
+    """Games saved for this league and day. Read-only. Zero when the table is missing."""
+    try:
+        with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT game_id) FROM predictions WHERE sport = ? AND substr(game_date, 1, 10) = ?",
+                (league, day),
+            ).fetchone()
+        return int(row[0] or 0) if row else 0
+    except (sqlite3.Error, OSError, TypeError):
+        return 0
 
 
 def navigation(database, day, entries):
@@ -173,6 +190,26 @@ def navigation(database, day, entries):
         if in_season is False and status in (None, "no_fixtures", "not_loaded"):
             status = "off_season"
         note = _nav_note(status, count, fixtures, in_season)
+        if league == "SOCCER" and re.search(r"no games", note or "", re.I):
+            scheduled = _prediction_count(database, "SOCCER", day)
+            if scheduled > fixtures:
+                fixtures = scheduled
+                status = "no_verified_props"
+                in_season = True
+                note = _nav_note(status, count, fixtures, in_season)
+            elif fixtures == 0:
+                status = "unavailable"
+                note = "Schedule not verified"
+        if league == "UFC" and not count and status in ("building", "not_loaded", "no_fixtures", None):
+            scheduled = max(fixtures, _prediction_count(database, "UFC", day))
+            if scheduled > 0:
+                fixtures = max(fixtures, scheduled)
+                status = "no_verified_props"
+                in_season = True
+                note = f"{scheduled} {'fight' if scheduled == 1 else 'fights'} · no props yet"
+            else:
+                status = "unavailable"
+                note = "Schedule not verified" if section.get("status") in ("building", "not_loaded", None) else "No fights today"
         output.append({
             "league": league,
             "count": count,
@@ -187,4 +224,7 @@ def navigation(database, day, entries):
         })
     return {"date": day, "sports": output,
             "known_total": sum(item["count"] for item in output if item["count"] is not None),
-            "complete": all(item["count"] is not None for item in output)}
+            "complete": all(item["count"] is not None or item["status"] in {
+                "unsupported", "unavailable", "error", "failed", "off_season",
+                "no_fixtures", "no_verified_props", "slate_started",
+            } for item in output)}

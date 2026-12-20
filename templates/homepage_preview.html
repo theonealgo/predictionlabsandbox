@@ -19,15 +19,7 @@
 
 {% block extra_styles %}
 <script>
-(function(){
-  var q = null, v = null;
-  try { q = new URLSearchParams(location.search).get('view'); } catch (e) {}
-  try {
-    if (q === 'classic' || q === 'kalshi') { localStorage.setItem('pl_view', q); }
-    v = localStorage.getItem('pl_view');
-  } catch (e) {}
-  document.documentElement.setAttribute('data-view', (q || v) === 'classic' ? 'classic' : 'kalshi');
-})();
+document.documentElement.setAttribute('data-view', 'classic');
 </script>
 <style>
 html[data-view="classic"] .kalshi-only{display:none!important}
@@ -130,10 +122,6 @@ html[data-view="kalshi"] .pl2-kalshi-result-row em{font-style:normal;font-weight
         <div class="pl2-horizon" aria-hidden="true"></div>
 
         <main>
-            <div class="pl2-view-bar">
-                <a class="kalshi-only" href="?view=classic">Classic view</a>
-                <a class="classic-only" href="?view=kalshi">New layout</a>
-            </div>
             <div class="pl2-kalshi-grid">
             <!-- 01 · Live win-probability board -->
             <section class="pl2-sec" id="sec-board" data-bc="02 · Today's Board" data-rail="1">

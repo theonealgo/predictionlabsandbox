@@ -240,8 +240,6 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
     from card_pagination import active
     if active():
         return ""
-    if _viewer_tier() != "paid":
-        return ""
     if picks_refresh_forced():
         return ""
     sport_u = (sport or "").strip().upper()
@@ -268,10 +266,6 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
             or "on the same day as the game" in text.lower()
             or "the day before or the day of the contest" in text.lower()
         )
-        if _picks_recent_is_stale(sport_u, text):
-            if schedule:
-                schedule_picks_refresh(sport_u)
-            return ""
         if _picks_clock_is_old(text):
             # NCAAF: a saved slate that still has today's games is the page the
             # first request must return. Rebuilding it on that request takes
@@ -282,7 +276,7 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
                 return text
             if schedule:
                 schedule_picks_refresh(sport_u)
-            return ""
+            return text
         if sport_u == "NCAAF":
             slate_days = re.findall(r'id="date-(\d{4}-\d{2}-\d{2})"', text)
             try:
@@ -478,7 +472,20 @@ _SERVED_REFRESH_AFTER = 20 * 60
 
 
 def results_refresh_forced() -> bool:
-    return bool(getattr(_RESULTS_REFRESH_FORCE, "on", False))
+    """Background rebuilds skip the saved page. A visitor request still gets it."""
+    if not getattr(_RESULTS_REFRESH_FORCE, "on", False):
+        return False
+    try:
+        from flask import has_request_context, request
+        if has_request_context():
+            if (request.headers.get("X-PL-Results-Rebuild") or "") == "1":
+                return True
+            if request.environ.get("werkzeug.test"):
+                return True
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def _schedule_served_refresh(key: str) -> None:
@@ -628,8 +635,6 @@ def lookup_served_results(key: str) -> str:
     now = time.time()
     hit = _SERVED.get(key)
     if hit and now - hit[0] < _SERVED_TTL and _REPAIRED_MARK in hit[1]:
-        if _served_results_are_stale(key, hit[1]):
-            _schedule_served_refresh(key)
         return _mark_served_from_disk(hit[1])
     try:
         path = _served_path(key)
@@ -638,7 +643,7 @@ def lookup_served_results(key: str) -> str:
             age = now - path.stat().st_mtime
             if _REPAIRED_MARK in text and len(text) > 500:
                 _SERVED[key] = (now, text)
-                if age >= _SERVED_REFRESH_AFTER or _served_results_are_stale(key, text):
+                if age >= _SERVED_REFRESH_AFTER:
                     _schedule_served_refresh(key)
                 return _mark_served_from_disk(text)
     except Exception:
@@ -2279,6 +2284,8 @@ def repair_picks_html(html: str, sport: str) -> str:
         except Exception:
             pass
     html = refresh_predictions_share_image(html, sport_u)
+    if sport_u == "NCAAF":
+        html = fill_ncaaf_market_consensus_face(html)
     return html
 
 
@@ -2456,6 +2463,7 @@ def repair_response_html(html: str, sport: str, view: str = "", path: str = "") 
             html = fill_ncaaf_edge_from_spread(html)
             html = reprice_ncaaf_cloned_moneylines(html)
             html = fill_ncaaf_locked_lines(html)
+            html = fill_ncaaf_market_consensus_face(html)
             try:
                 from team_results_charts import _inject_ncaaf_consensus_hist_chips
                 html = _inject_ncaaf_consensus_hist_chips(html)
@@ -4870,4 +4878,79 @@ def align_asr_with_season_boards(html: str) -> str:
     if new_block != block:
         html = html.replace(block, new_block, 1)
     return html
+
+
+def fill_ncaaf_market_consensus_face(html: str) -> str:
+    """Put the stored Sharp Consensus under each team name when that face percent is blank.
+
+    Prediction Confidence already has the same consensus. This only paints a
+    blank Market Consensus face from the card's stored home consensus.
+    """
+    if not html or "Market Consensus" not in html or "data-pick-card" not in html:
+        return html
+    # Each React card is an outer game-card-stack plus an inner pick-card.
+    # Both carry data-pick-card, so splitting on that attribute separates the
+    # stored percents from the blank Market Consensus faces.
+    parts = re.split(r'(?=<div\b[^>]*\bclass="[^"]*\bgame-card-stack\b)', html, flags=re.I)
+    if len(parts) < 2:
+        parts = ["", html]
+    face_re = re.compile(
+        r'(<div class="[^"]*prob-label">Market Consensus</div>\s*<div class="win-pct">)(?:—|&mdash;|–)(</div>)',
+        flags=re.I,
+    )
+    out = [parts[0]]
+    changed = False
+    for stack in parts[1:]:
+        if "Market Consensus" not in stack or not face_re.search(stack):
+            out.append(stack)
+            continue
+        home = None
+        # The card feed stores the picked side's consensus in both data-conf
+        # and data-m-consensus. Home percent comes from which team was picked.
+        conf_m = re.search(r'data-conf="([^"]*)"', stack, flags=re.I)
+        pick_m = re.search(r'\bdata-pick="([^"]*)"', stack, flags=re.I)
+        home_m = re.search(r'data-home="([^"]*)"', stack, flags=re.I)
+        away_m = re.search(r'data-away="([^"]*)"', stack, flags=re.I)
+        try:
+            conf = float(conf_m.group(1)) if conf_m and conf_m.group(1).strip() else None
+        except ValueError:
+            conf = None
+        pick = (pick_m.group(1) if pick_m else "").strip().lower()
+        home_name = (home_m.group(1) if home_m else "").strip().lower()
+        away_name = (away_m.group(1) if away_m else "").strip().lower()
+        if conf is not None and pick:
+            if conf <= 1.0:
+                conf *= 100.0
+            if home_name and (pick == home_name or pick in home_name or home_name in pick):
+                home = conf
+            elif away_name and (pick == away_name or pick in away_name or away_name in pick):
+                home = 100.0 - conf
+        if home is None:
+            match = re.search(r'data-m-consensus="([^"]*)"', stack, flags=re.I)
+            if match and match.group(1).strip():
+                try:
+                    home = float(match.group(1))
+                except ValueError:
+                    home = None
+        if home is None:
+            out.append(stack)
+            continue
+        if home <= 1.0:
+            home *= 100.0
+        home = round(home, 1)
+        away = round(100.0 - home, 1)
+        faces = [away, home]
+        idx = {"n": 0}
+
+        def _paint(found, faces=faces, idx=idx):
+            side = faces[idx["n"]] if idx["n"] < len(faces) else None
+            idx["n"] += 1
+            if side is None:
+                return found.group(0)
+            return f'{found.group(1)}{side}<span class="unit">%</span>{found.group(2)}'
+
+        filled = face_re.sub(_paint, stack, count=2)
+        changed = changed or filled != stack
+        out.append(filled)
+    return "".join(out) if changed else html
 

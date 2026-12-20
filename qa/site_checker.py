@@ -575,6 +575,7 @@ class ContentAuditor:
             card_blank_market_line_issues,
             card_missing_model_value_issues,
             h2h_gap_issues,
+            has_consensus_chart,
             nba_last_season_gap_issues,
             ncaaf_results_date_nav_issues,
             best_performing_width_issues,
@@ -1089,7 +1090,7 @@ class ContentAuditor:
                             status=FAIL,
                             message="; ".join(roi_miss),
                             url=path, auditor=self.NAME))
-            if not html or "Consensus Based Betting Records" not in html:
+            if not html or not has_consensus_chart(html):
                 continue
             sport_name = slug.split("-")[0].upper()
             panel = six_model_chart_issues(html, sport_name)
@@ -3837,6 +3838,20 @@ class KalshiAuditor:
                     url=path, auditor=self.NAME))
 
 
+def _run_owner_miss_checks(session, base: str, report: AuditReport):
+    """Owner misses, including the H2H formula, on every sport that can have them."""
+    from owner_miss_checks import run_checks
+    for item in run_checks(session, base):
+        report.add(CheckResult(
+            label=item.label,
+            status=item.status,
+            message=item.message,
+            detail=item.detail,
+            auditor="owner_misses",
+            url=item.url or base,
+        ))
+
+
 def _run_ux_perf_checker(session, base: str, report: AuditReport):
     """Speed + page memory + mobile sport-strip layout (React shell)."""
     from ux_perf_checker import run_ux_perf_checker
@@ -4008,6 +4023,7 @@ def run_audit(args, base_url: str | None = None) -> AuditReport:
         # Google fetches a public origin (PAGESPEED_BASE_URL when auditing :5052).
         run_auditor("pagespeed",  lambda: _run_pagespeed_checker(public_base, report))
         run_auditor("ux_perf", lambda: _run_ux_perf_checker(session, paid_base, report))
+        run_auditor("owner_misses", lambda: _run_owner_miss_checks(session, paid_base, report))
 
         if args.screenshots:
             print("  ▶ Running screenshot audit…")

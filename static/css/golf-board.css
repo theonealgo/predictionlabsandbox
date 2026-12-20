@@ -185,6 +185,29 @@ a.golf-chip.golf-chip-live {
 .golf-table th:nth-child(n+3) { text-align: center; width: 11%; }
 .golf-table th:last-child { width: 12%; }
 
+/* Official finish is Finish / Player / Score. The field-board widths above
+   leave Finish as a narrow stub and push Player across the leftover space. */
+.golf-results-table {
+  min-width: 0;
+  table-layout: auto;
+}
+.golf-results-table th:nth-child(1),
+.golf-results-table td:nth-child(1) {
+  width: 4.5rem;
+  white-space: nowrap;
+  text-align: left;
+}
+.golf-results-table th:nth-child(2),
+.golf-results-table td:nth-child(2) {
+  width: auto;
+  text-align: left;
+}
+.golf-results-table th:nth-child(3),
+.golf-results-table td:nth-child(3) {
+  width: 5.5rem;
+  text-align: right;
+}
+
 .golf-table td {
   padding: 12px 10px;
   border-bottom: 1px solid #e2e8f0;

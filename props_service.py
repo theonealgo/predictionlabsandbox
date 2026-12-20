@@ -201,6 +201,10 @@ def entries(site, day):
     """Read available caches only. No workers, network requests or writes."""
     output = {}
     for league in LEAGUES:
+        if league in UNSUPPORTED:
+            output[league] = {"ts": time.time(), "payload": {"requested_date": day,
+                             "availability": "unsupported", "availability_reason": UNSUPPORTED[league]}}
+            continue
         key = _key(site, league, day)
         entry = _read_snapshot(_path(site, league, day))
         if entry is None:

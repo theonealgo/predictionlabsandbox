@@ -17,6 +17,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -36,7 +37,10 @@ _GIT_BIN = next(
 )
 _git_dir = ROOT / ".pushgit" if (ROOT / ".pushgit").exists() else ROOT / ".git"
 GIT = [_GIT_BIN, f"--git-dir={_git_dir}"]
-VENV_PY = ROOT / ".venv" / "bin" / "python"
+_LINUX_PY = ROOT / ".venv-linux" / "bin" / "python"
+_MAC_PY = ROOT / ".venv" / "bin" / "python"
+# This checkout runs on Linux through WSL. The Mac .venv cannot start here.
+VENV_PY = _LINUX_PY if _LINUX_PY.is_file() else _MAC_PY
 STATE = Path(tempfile.gettempdir()) / "pl_test_copies.json"
 LOCAL_SITE_PORT = 5122
 
@@ -89,7 +93,11 @@ def start(port: int, commit: str | None, env_extra: list[str]) -> int:
             elif not src.exists() and dst.exists():
                 dst.unlink()
     for rel in pl_backup.database_files():
-        pl_backup.copy_database(ROOT / rel, work / rel)
+        try:
+            pl_backup.copy_database(ROOT / rel, work / rel)
+        except sqlite3.Error as exc:
+            # macOS AppleDouble files (._*.db) sit beside the real databases and are not SQLite.
+            print(f"test copy: skipped {rel}: {exc}", file=sys.stderr)
     for name in (".env",):
         if (ROOT / name).exists():
             shutil.copy2(ROOT / name, work / name)

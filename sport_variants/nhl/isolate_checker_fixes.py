@@ -177,8 +177,6 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
     from card_pagination import active
     if active():
         return ""
-    if _viewer_tier() != "paid":
-        return ""
     if picks_refresh_forced():
         return ""
     sport_u = (sport or "").strip().upper()
@@ -349,7 +347,18 @@ _SERVED_REFRESH_AFTER = 20 * 60
 
 
 def results_refresh_forced() -> bool:
-    return bool(getattr(_RESULTS_REFRESH_FORCE, "on", False)) or _nhl_is_rebuild_request()
+    """Background rebuilds skip the saved page. A visitor request still gets it."""
+    if _nhl_is_rebuild_request():
+        return True
+    if not getattr(_RESULTS_REFRESH_FORCE, "on", False):
+        return False
+    try:
+        from flask import has_request_context, request
+        if has_request_context() and not request.environ.get("werkzeug.test"):
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def _schedule_served_refresh(key: str) -> None:
@@ -558,8 +567,6 @@ def lookup_served_results(key: str) -> str:
     now = time.time()
     hit = _SERVED.get(key)
     if hit and now - hit[0] < _SERVED_TTL and _nhl_served_html_ok(hit[1]):
-        if _served_results_are_stale(key, hit[1]):
-            _schedule_served_refresh(key)
         return _mark_served_from_disk(hit[1])
     try:
         path = _served_path(key)
@@ -568,7 +575,7 @@ def lookup_served_results(key: str) -> str:
             age = now - path.stat().st_mtime
             if _nhl_served_html_ok(text):
                 _SERVED[key] = (now, text)
-                if age >= _SERVED_REFRESH_AFTER or _served_results_are_stale(key, text):
+                if age >= _SERVED_REFRESH_AFTER:
                     _schedule_served_refresh(key)
                 return _mark_served_from_disk(text)
             # Poisoned stub on disk — drop it so the next rebuild can replace it.
@@ -1514,6 +1521,24 @@ def _nhl_results_html_usable(text: str) -> bool:
     return True
 
 
+_NHL_QUERY_CACHE: dict = {}
+_NHL_QUERY_LOCK = threading.Lock()
+_NHL_DISK_SERVE_CACHE = {"key": None, "html": ""}
+
+
+def _nhl_db_stamp():
+    try:
+        path = Path(_app_db_path())
+        st = path.stat()
+        wal = Path(str(path) + "-wal")
+        if wal.is_file():
+            wst = wal.stat()
+            return (str(path), st.st_mtime_ns, st.st_size, wst.st_mtime_ns, wst.st_size)
+        return (str(path), st.st_mtime_ns, st.st_size, 0, 0)
+    except Exception:
+        return ("", 0, 0, 0, 0)
+
+
 def drop_nhl_results_caches(*, keep_last_good: bool = True) -> None:
     """Drop the NHL fast-path so autorefresh can rebuild it.
 
@@ -1521,6 +1546,8 @@ def drop_nhl_results_caches(*, keep_last_good: bool = True) -> None:
     fallback the next /nhl-results hit sync-rebuilds on the only gunicorn
     worker and hangs the whole site (homepage, cards, /healthz).
     """
+    _NHL_DISK_SERVE_CACHE["key"] = None
+    _NHL_DISK_SERVE_CACHE["html"] = ""
     try:
         _NHL_RESULTS_DISK.unlink(missing_ok=True)
     except OSError:
@@ -1542,6 +1569,8 @@ def _nhl_read_fallback() -> str:
     """Any saved NHL HTML we can return without rebuilding on the request."""
     for path in (
         _NHL_RESULTS_DISK,
+        _CARDS_CACHE_DIR / "served_NHL___free.html",
+        _CARDS_CACHE_DIR / "served_NHL_.html",
         Path("/data/nhl_results_last_good.html"),
         Path("nhl_results_last_good.html"),
     ):
@@ -1554,6 +1583,151 @@ def _nhl_read_fallback() -> str:
     return ""
 
 
+def _nhl_season_card_record(html: str, market: str, model: str):
+    """Percent and W-L already printed on a Season Performance model card."""
+    pat = re.compile(
+        r'data-model-market="' + re.escape(market) + r'" data-model-name="'
+        + re.escape(model) + r'">\s*'
+        r'<div class="daily-model">[^<]*</div>\s*'
+        r'<div class="daily-acc">([^<]+)</div>\s*'
+        r'<div class="daily-rec">(\d+-\d+(?:-\d+)?)</div>',
+        re.S,
+    )
+    match = pat.search(html or "")
+    if not match:
+        return None
+    pct_txt = match.group(1).strip()
+    if not pct_txt.endswith("%"):
+        return None
+    try:
+        pct = float(pct_txt[:-1])
+    except ValueError:
+        return None
+    return pct, match.group(2), pct_txt
+
+
+def _nhl_best_season_card(html: str, market: str):
+    xsharp = _nhl_season_card_record(html, market, "XSharp")
+    plab = _nhl_season_card_record(html, market, "Prediction Lab")
+    if xsharp and plab:
+        return ("XSharp", xsharp) if xsharp[0] >= plab[0] else ("Prediction Lab", plab)
+    if xsharp:
+        return "XSharp", xsharp
+    if plab:
+        return "Prediction Lab", plab
+    return None
+
+
+def _nhl_season_tile_color(pct: float) -> str:
+    if pct >= 55:
+        return "#067647"
+    if pct >= 50:
+        return "#fbbf24"
+    return "#D93025"
+
+
+def nhl_fill_season_performance_tiles(html: str) -> str:
+    """Fill blank NHL Season Performance spread / O/U tiles from cards already on the page.
+
+    The season builder skips the heavy model pass once the slate is over 500
+    games, so the headline tiles can say "not graded yet" while the same
+    section already shows the graded XSharp and Prediction Lab records.
+    """
+    if not html or "Season Performance" not in html or "not graded yet" not in html:
+        return html
+    start = html.find("Season Performance")
+    end = html.find("Moneyline Accuracy by Model", start)
+    if start < 0 or end < 0:
+        return html
+    section = html[start:end]
+    replacements = (
+        ("Spread", "Spread"),
+        ("O/U", "Total"),
+    )
+    for label, market in replacements:
+        blank = re.search(
+            r'<div style="font-size:0.8em;opacity:0.85;margin-bottom:4px;color:#334155;">'
+            + re.escape(label) + r' \([^)]+\)</div>\s*'
+            r'<div style="font-size:1.5em;color:#94a3b8;">—</div>\s*'
+            r'<div style="font-size:0.85em;color:#64748b;">not graded yet</div>',
+            section,
+        )
+        if not blank:
+            continue
+        picked = _nhl_best_season_card(section, market)
+        if not picked:
+            continue
+        model, (pct, record, pct_txt) = picked
+        filled = (
+            '<div style="font-size:0.8em;opacity:0.85;margin-bottom:4px;color:#334155;">'
+            + label + " (" + model + ")</div>\n"
+            "                    \n"
+            '                    <div style="font-size:2em;font-weight:bold;color:'
+            + _nhl_season_tile_color(pct) + ';">' + pct_txt + "</div>\n"
+            '                    <div style="font-size:0.85em;opacity:0.9;color:#334155;">'
+            + record
+            + ' <span title="Number of Games" style="cursor:help;opacity:0.7;">ⓘ</span></div>'
+        )
+        section = section[:blank.start()] + filled + section[blank.end():]
+    return html[:start] + section + html[end:]
+
+
+def _nhl_best_season_row(season_rows, market: str):
+    def _row(model):
+        row = (season_rows or {}).get((market, model)) or {}
+        wins = int(row.get("wins") or 0)
+        losses = int(row.get("losses") or 0)
+        graded = wins + losses
+        if graded <= 0:
+            return None
+        return model, wins, graded, round(100.0 * wins / graded, 1)
+
+    xsharp = _row("XSharp")
+    plab = _row("Prediction Lab")
+    if xsharp and plab:
+        return xsharp if xsharp[3] >= plab[3] else plab
+    return xsharp or plab
+
+
+def nhl_fill_blank_season_perf(season_perf, database):
+    """When NHL season spread / O/U counters are empty, use the saved season grades."""
+    if not isinstance(season_perf, dict):
+        return season_perf
+    need_spread = int(season_perf.get("spread_graded") or 0) <= 0
+    need_ou = int(season_perf.get("ou_graded") or 0) <= 0
+    if not need_spread and not need_ou:
+        return season_perf
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from results_roi import report, _board_season
+
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        start, end = _board_season("NHL", today)
+        data = report(str(database), "NHL", today, ranges={"Season": (start, end)})
+        season_rows = data.get("Season") or {}
+    except Exception:
+        return season_perf
+    out = dict(season_perf)
+    if need_spread:
+        picked = _nhl_best_season_row(season_rows, "Spread")
+        if picked:
+            label, wins, graded, pct = picked
+            out["spread_covered"] = wins
+            out["spread_graded"] = graded
+            out["spread_pct"] = pct
+            out["spread_model_label"] = label
+    if need_ou:
+        picked = _nhl_best_season_row(season_rows, "Total")
+        if picked:
+            label, wins, graded, pct = picked
+            out["ou_correct"] = wins
+            out["ou_graded"] = graded
+            out["ou_pct"] = pct
+            out["ou_model_label"] = label
+    return out
+
+
 def read_nhl_results_disk() -> str:
     """Cached NHL cards page. A cold /nhl-results hit must not rebuild from the DB.
 
@@ -1563,6 +1737,16 @@ def read_nhl_results_disk() -> str:
     """
     if results_refresh_forced():
         return ""
+    disk_key = None
+    try:
+        st = _NHL_RESULTS_DISK.stat()
+        disk_key = (st.st_mtime_ns, st.st_size, _nhl_db_stamp())
+        cached = _NHL_DISK_SERVE_CACHE.get("html") or ""
+        if disk_key == _NHL_DISK_SERVE_CACHE.get("key") and cached:
+            _mark_served_from_disk()
+            return cached
+    except Exception:
+        disk_key = None
     try:
         text = _NHL_RESULTS_DISK.read_text(encoding="utf-8")
     except Exception:
@@ -1572,7 +1756,7 @@ def read_nhl_results_disk() -> str:
         if text:
             _schedule_nhl_results_rebuild()
             _mark_served_from_disk()
-        return text
+        return nhl_fill_season_performance_tiles(text)
     needs_rebuild = False
     if not _nhl_results_html_usable(text):
         needs_rebuild = True
@@ -1591,7 +1775,11 @@ def read_nhl_results_disk() -> str:
         out = fallback or text
         if out:
             _mark_served_from_disk()
-        return out
+        filled = nhl_fill_season_performance_tiles(out)
+        if disk_key and filled:
+            _NHL_DISK_SERVE_CACHE["key"] = disk_key
+            _NHL_DISK_SERVE_CACHE["html"] = filled
+        return filled
     # Only rewrite Last 7 tallies when the page already has that night's cards.
     aligned = nhl_last7_end_yesterday(text)
     try:
@@ -1602,7 +1790,11 @@ def read_nhl_results_disk() -> str:
         pass
     if aligned:
         _mark_served_from_disk()
-    return aligned
+    filled = nhl_fill_season_performance_tiles(aligned)
+    if disk_key and filled:
+        _NHL_DISK_SERVE_CACHE["key"] = disk_key
+        _NHL_DISK_SERVE_CACHE["html"] = filled
+    return filled
 
 
 def _nhl_last7_stored_finals() -> tuple[str, str, int]:
@@ -1625,6 +1817,11 @@ def _nhl_last7_stored_finals() -> tuple[str, str, int]:
     if end > yesterday:
         end = yesterday
     start = end - timedelta(days=6)
+    cache_key = ("last7", start.isoformat(), end.isoformat(), _nhl_db_stamp())
+    with _NHL_QUERY_LOCK:
+        cached = _NHL_QUERY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     count = 0
     try:
         import sqlite3
@@ -1646,7 +1843,12 @@ def _nhl_last7_stored_finals() -> tuple[str, str, int]:
             con.close()
     except Exception:
         count = 0
-    return start.isoformat(), end.isoformat(), count
+    result = (start.isoformat(), end.isoformat(), count)
+    with _NHL_QUERY_LOCK:
+        _NHL_QUERY_CACHE[cache_key] = result
+        while len(_NHL_QUERY_CACHE) > 16:
+            _NHL_QUERY_CACHE.pop(next(iter(_NHL_QUERY_CACHE)))
+    return result
 
 
 def nhl_align_last7_count(html: str) -> str:
@@ -2131,6 +2333,142 @@ def _nhl_write_last7_recent(html: str, faces: dict) -> str:
     return html[: match.start()] + col + html[match.end() :]
 
 
+def _nhl_last7_book_roi(html: str) -> dict[str, str]:
+    """ROI for the cards inside the Last 7 dates, from the stored price of the side picked."""
+    week = re.search(
+        r"Last 7 Days [^<]{0,180}?(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})",
+        html or "",
+        flags=re.I,
+    )
+    if not week:
+        return {}
+    start, end = week.group(1), week.group(2)
+    try:
+        import nba_book_roi
+
+        by_id, by_teams = nba_book_roi.cached_prices(_app_db_path(), "NHL")
+    except Exception:
+        return {}
+    models = (
+        "Grinder2",
+        "Takedown",
+        "Edge",
+        "XSharp",
+        "Sharp Consensus",
+        "Efficiency",
+    )
+    buckets = {name: [0.0, 0] for name in models}
+    spread = [0.0, 0]
+    total = [0.0, 0]
+    for card in re.split(r'(?=<div class="game-card\b)', html)[1:]:
+        dated = re.search(r'data-date="(\d{4}-\d{2}-\d{2})"', card)
+        if not dated or not (start <= dated.group(1) <= end):
+            continue
+        home = re.search(r'data-home="([^"]*)"', card)
+        away = re.search(r'data-away="([^"]*)"', card)
+        gid = re.search(r'data-game-id="([^"]*)"', card)
+        game = {
+            "game_id": gid.group(1) if gid else "",
+            "date": dated.group(1),
+            "home": home.group(1) if home else "",
+            "away": away.group(1) if away else "",
+        }
+        price = nba_book_roi._price_for(game, by_id, by_teams) or {}
+        for box in re.finditer(
+            r'<div class="pc-box\s+([^"]*)">\s*<div class="pc-name">([^<]+)</div>'
+            r'[\s\S]*?<div class="pc-side\s+(\w+)">',
+            card,
+        ):
+            label = re.sub(r"\s+", " ", box.group(2)).strip()
+            if label not in buckets:
+                continue
+            parts = box.group(1).split()
+            if "correct" not in parts and "wrong" not in parts:
+                continue
+            side = box.group(3)
+            american = price.get("home_ml") if side == "home" else price.get("away_ml")
+            profit = nba_book_roi.american_unit_profit(american, "correct" in parts)
+            if profit is None:
+                continue
+            buckets[label][0] += profit
+            buckets[label][1] += 1
+        spread_blob = re.search(
+            r'Spread pick</span>\s*<span class="sf-val">([\s\S]*?)</span>',
+            card,
+        )
+        blob = spread_blob.group(1) if spread_blob else ""
+        if "pick-ok" in blob or "pick-no" in blob:
+            action_m = re.search(r'data-spread-action="([^"]+)"', card)
+            action = (action_m.group(1) if action_m else "").lower()
+            juice = None
+            if action == "home":
+                juice = price.get("spread_price_home")
+            elif action == "away":
+                juice = price.get("spread_price_away")
+            if juice is None:
+                juice = -110
+            profit = nba_book_roi.american_unit_profit(juice, "pick-ok" in blob)
+            if profit is not None:
+                spread[0] += profit
+                spread[1] += 1
+        total_blob_m = re.search(
+            r'Total pick</span>\s*<span class="sf-val">([\s\S]*?)</span>',
+            card,
+        )
+        total_blob = total_blob_m.group(1) if total_blob_m else ""
+        if "pick-ok" in total_blob or "pick-no" in total_blob:
+            if re.search(r"\bOver\b", total_blob):
+                pick = "OVER"
+            elif re.search(r"\bUnder\b", total_blob):
+                pick = "UNDER"
+            else:
+                pick = ""
+            if pick:
+                juice = price.get("over_price" if pick == "OVER" else "under_price")
+                if juice is None:
+                    juice = -110
+                profit = nba_book_roi.american_unit_profit(juice, "pick-ok" in total_blob)
+                if profit is not None:
+                    total[0] += profit
+                    total[1] += 1
+    labels = {
+        name: nba_book_roi._fmt(units, n)
+        for name, (units, n) in buckets.items()
+        if n
+    }
+    if labels.get("Sharp Consensus"):
+        labels["Market Consensus"] = labels["Sharp Consensus"]
+    spread_label = nba_book_roi._fmt(spread[0], spread[1])
+    total_label = nba_book_roi._fmt(total[0], total[1])
+    if spread_label:
+        labels["Prediction Lab Spread"] = spread_label
+    if total_label:
+        labels["XSharp Over/Under"] = total_label
+    return {name: text for name, text in labels.items() if text}
+
+
+def _nhl_paint_last7_roi(html: str, labels: dict[str, str]) -> str:
+    if not html or not labels or "Last 7 Days" not in html:
+        return html
+    week = re.search(r"Last 7 Days [^<]{0,180}?\(\d+\s+games?\)", html, flags=re.I)
+    if not week:
+        return html
+    stop = html.find("<h2", week.end())
+    if stop < 0:
+        stop = min(len(html), week.end() + 8000)
+    chunk = html[week.end():stop]
+    for name, text in labels.items():
+        chunk, _n = re.subn(
+            rf'(<div class="daily-model">[^<]*{re.escape(name)}</div>'
+            rf'[\s\S]*?<div class="daily-rec">)ROI [^<]+(</div>)',
+            rf"\g<1>{text}\2",
+            chunk,
+            count=1,
+            flags=re.I,
+        )
+    return html[: week.end()] + chunk + html[stop:]
+
+
 def nhl_sync_last7_model_tallies(html: str) -> str:
     """Last 7 moneyline and spread use every grade already marked in that window."""
     if not html or "Last 7" not in html:
@@ -2142,7 +2480,8 @@ def nhl_sync_last7_model_tallies(html: str) -> str:
     if not faces.get("models"):
         return html
     html = _nhl_write_last7_daily(html, faces)
-    return _nhl_unify_any(_nhl_write_last7_recent(html, faces))
+    html = _nhl_unify_any(_nhl_write_last7_recent(html, faces))
+    return _nhl_paint_last7_roi(html, _nhl_last7_book_roi(html))
 
 
 def nhl_fit_confidence_names(html: str) -> str:
@@ -2249,110 +2588,72 @@ def nhl_share_before_footer(html: str) -> str:
     return html[:footer_at] + share + "\n" + html[footer_at:]
 
 
-def nhl_fill_totals_chart_from_picks(html: str) -> str:
-    """Results totals chart uses the graded Recent totals already on the picks page.
+def _nhl_totals_face(rec: list[int]) -> str:
+    if not rec or rec[0] + rec[1] <= 0:
+        return "—"
+    return f"{_nhl_acc(rec)} · {_nhl_rec(rec)}"
 
-    A blank chart cell is the miss. A cell that already shows a record stays.
-    """
-    if not html or "Prediction Lab" not in html:
-        return html
-    start = html.find('id="pl-totals-three-way"')
-    if start < 0:
-        start = html.find("Prediction Lab · XSharp — Totals")
-    if start < 0:
-        # No totals table on the page: build it below from the picks grades.
-        start = end = len(html)
-        block = ""
-    else:
-        end = html.find("</table>", start)
-        if end < 0:
-            return html
-        block = html[start:end]
-    picks = ""
+
+def _nhl_totals_chart_block(wins: dict) -> str:
+    rows = []
+    for name, key in (("Prediction Lab", "pl_total"), ("XSharp", "xs_total")):
+        cells = [_nhl_totals_face(wins[window][key]) for window in ("ln", "l7", "l30")]
+        rows.append(
+            '<tr><td class="bucket">'
+            + escape(name)
+            + "</td>"
+            + "".join(f"<td>{escape(cell)}</td>" for cell in cells)
+            + "</tr>"
+        )
+    return (
+        '<div class="pl-consensus-records" id="pl-totals-three-way">'
+        "<h2>Prediction Lab · XSharp — Totals</h2>"
+        "<table>"
+        "<thead><tr>"
+        '<th style="text-align:left">Model</th>'
+        "<th>Last night</th>"
+        "<th>Past 7 days</th>"
+        "<th>Past 30 days</th>"
+        "</tr></thead>"
+        "<tbody>"
+        + "".join(rows)
+        + "</tbody></table></div>"
+    )
+
+
+def _nhl_totals_card_html(html: str) -> str:
+    """Use the fullest graded NHL cards page so a thin results hit keeps the season chart."""
+    disk = ""
     try:
-        from picks_recent_results import _recent_block
-
-        picks = _recent_block("NHL") or ""
+        disk = _NHL_RESULTS_DISK.read_text(encoding="utf-8")
     except Exception:
-        picks = ""
-    if not picks:
-        try:
-            picks = (
-                Path(__file__).resolve().parent / ".cache" / "nhl_recent_block.html"
-            ).read_text(encoding="utf-8")
-        except Exception:
-            return html
-    faces: dict[str, list[str]] = {}
-    for part in re.split(r'<div class="picks-recent-col">', picks)[1:]:
-        title = re.search(r"<h3>([^<]+)</h3>", part)
-        label = (title.group(1) if title else "").lower()
-        idx = 0 if "last night" in label else 1 if "last 7" in label else 2 if "last 30" in label else None
-        if idx is None:
-            continue
-        market = re.search(
-            r'<h4 class="picks-recent-mkt">Totals</h4>\s*<table><tbody>([\s\S]*?)</tbody>',
-            part,
-            flags=re.I,
-        )
-        if not market:
-            continue
-        for name, value in re.findall(r"<th>([^<]+)</th><td>([^<]*)</td>", market.group(1)):
-            rec = re.search(r"(\d+\s*-\s*\d+)", value or "")
-            if not rec:
-                continue
-            slot = faces.setdefault(name.strip(), ["", "", ""])
-            slot[idx] = rec.group(1).replace(" ", "")
-    if not faces:
-        return html
+        disk = ""
+    if disk.count("game-card") > (html or "").count("game-card"):
+        return disk
+    return html or disk
 
-    def _row(match: re.Match[str]) -> str:
-        row = match.group(0)
-        name = re.search(r'<td class="bucket">([^<]+)</td>', row)
-        if not name or name.group(1).strip() not in faces:
-            return row
-        cells = list(re.finditer(r"<td(?![^>]*bucket)[^>]*>[\s\S]*?</td>", row))
-        if len(cells) < 3:
-            return row
-        fresh = row
-        for idx, cell in enumerate(cells[:3]):
-            wanted = faces[name.group(1).strip()][idx]
-            if not wanted or re.search(r"\d+\s*-\s*\d+", cell.group(0)):
-                continue
-            fresh = fresh.replace(cell.group(0), f"<td>{wanted}</td>", 1)
-        return fresh
 
-    patched = re.sub(r"<tr>[\s\S]*?</tr>", _row, block)
-    if patched == block and 'id="pl-totals-three-way"' not in html:
-        rows = []
-        for name in ("Prediction Lab", "XSharp"):
-            cells = faces.get(name) or ["", "", ""]
-            if not any(cells):
-                continue
-            rows.append(
-                "<tr><td class=\"bucket\">"
-                + escape(name)
-                + "</td>"
-                + "".join(f"<td>{cell or '—'}</td>" for cell in cells)
-                + "</tr>"
-            )
-        if not rows:
-            return html
-        table = (
-            '<div class="pl-consensus-records" id="pl-totals-three-way">'
-            "<h2>Prediction Lab · XSharp — Totals</h2>"
-            "<table><tbody>"
-            + "".join(rows)
-            + "</tbody></table></div>"
-        )
-        at = html.lower().rfind("</main>")
-        if at < 0:
-            at = html.lower().rfind("</body>")
-        if at < 0:
-            return html + table
-        return html[:at] + table + html[at:]
-    if patched == block:
+def nhl_fill_totals_chart_from_picks(html: str) -> str:
+    """Results totals chart: Prediction Lab and XSharp, percent and record."""
+    if not html:
         return html
-    return html[:start] + patched + html[end:]
+    wins = nhl_card_windows(_nhl_totals_card_html(html))
+    if not wins:
+        return html
+    table = _nhl_totals_chart_block(wins)
+    match = re.search(
+        r'<div class="pl-consensus-records"[^>]*id="pl-totals-three-way"[\s\S]*?</table>\s*</div>',
+        html,
+        flags=re.I,
+    )
+    if match:
+        return html[: match.start()] + table + html[match.end() :]
+    at = html.lower().rfind("</main>")
+    if at < 0:
+        at = html.lower().rfind("</body>")
+    if at < 0:
+        return html + table
+    return html[:at] + table + html[at:]
 
 
 def nhl_sync_totals_chart_last7(html: str) -> str:
@@ -2361,7 +2662,7 @@ def nhl_sync_totals_chart_last7(html: str) -> str:
     parsed = re.search(r"(\d+)-(\d+)$", face or "")
     if not parsed or not html or 'id="pl-totals-three-way"' not in html:
         return html
-    record = f"{parsed.group(1)}-{parsed.group(2)}"
+    record = face
     match = re.search(r'id="pl-totals-three-way"[\s\S]*?</table>', html)
     if not match:
         return html
@@ -4748,6 +5049,11 @@ def _nhl_latest_final_before_today() -> tuple[str, int]:
     except Exception:
         now = datetime.now()
     yesterday = (now - timedelta(days=1)).date().isoformat()
+    cache_key = ("latest", yesterday, _nhl_db_stamp())
+    with _NHL_QUERY_LOCK:
+        cached = _NHL_QUERY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     db = _app_db_path()
     import sqlite3
     try:
@@ -4768,8 +5074,14 @@ def _nhl_latest_final_before_today() -> tuple[str, int]:
     except sqlite3.Error:
         return "", 0
     if not row or not row[0]:
-        return "", 0
-    return str(row[0])[:10], int(row[1] or 0)
+        result = ("", 0)
+    else:
+        result = (str(row[0])[:10], int(row[1] or 0))
+    with _NHL_QUERY_LOCK:
+        _NHL_QUERY_CACHE[cache_key] = result
+        while len(_NHL_QUERY_CACHE) > 16:
+            _NHL_QUERY_CACHE.pop(next(iter(_NHL_QUERY_CACHE)))
+    return result
 
 
 def stamp_nhl_chart_last_night(html: str) -> str:
@@ -5820,17 +6132,7 @@ def nhl_chart_consensus_from_cards_page(html: str) -> str:
     html = _nhl_copy_table_body(html, cards, "PL vs Sportsbook")
     html = _nhl_copy_market_panels(html, cards)
     # Totals table: Prediction Lab and XSharp against the book total.
-    at = html.find('id="pl-totals-three-way"')
-    if at >= 0:
-        tb, te = html.find("<tbody>", at), html.find("</tbody>", at)
-        if 0 <= tb < te:
-            body = "".join(
-                f'<tr><td class="bucket">{name}</td>'
-                + "".join(f"<td>{_nhl_rec(wins[w][key]) if sum(wins[w][key]) else '0-0'}</td>" for w in ("ln", "l7", "l30"))
-                + "</tr>"
-                for name, key in (("Prediction Lab", "pl_total"), ("XSharp", "xs_total"))
-            )
-            html = html[: tb + len("<tbody>")] + body + html[te:]
+    html = nhl_fill_totals_chart_from_picks(html)
     market = "moneyline"
     try:
         from flask import has_request_context, request

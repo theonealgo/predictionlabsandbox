@@ -3333,8 +3333,23 @@ def _patch_nhl_totals_chart(html: str) -> str:
     if all(v in ("", "—") for v in list(pl) + list(xs)):
         return html
 
+    def _face(value) -> str:
+        text = str(value or "").strip()
+        if not text or text in ("—", "–", "-"):
+            return "—"
+        if "% · " in text:
+            return text
+        parsed = re.fullmatch(r"(\d+)-(\d+)(?:-(\d+))?", text)
+        if not parsed:
+            return text
+        wins, losses = int(parsed.group(1)), int(parsed.group(2))
+        if wins + losses <= 0:
+            return "—"
+        acc = f"{round(100.0 * wins / (wins + losses), 1):.1f}%"
+        return f"{acc} · {text}"
+
     def _row(name: str, cells) -> str:
-        a, b, c = (escape(str(v or "—")) for v in cells[:3])
+        a, b, c = (escape(_face(v)) for v in cells[:3])
         return (
             f'<tr><td class="bucket">{name}</td>'
             f"<td>{a}</td><td>{b}</td><td>{c}</td></tr>"

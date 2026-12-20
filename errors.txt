@@ -2,3 +2,30 @@
 - blogs only have 1 blog older blogs should be saved and be on the blog page, blogs should be a news story not one paragraph, the stories come from google trends sports in the last 24 hours.
 
 -soccer results are from may
+
+
+1. NCAAB missing market odds and h2hlast 10 for some games
+
+2. NCAAW all games missing market odds, Results are missing efficiency
+
+3. ALL results for all sports need to have ROI shown to customers
+
+4. SINCE SPREAD AND TOTAL ARE OUR PAYING CUSTOMERS MAIN INFO, WE NEED TO HAVE RESULTS FOR BOTH MODELS PREDICTION LAB AND X SHARP WITH ROI FOR ALL SPORTS, IN THE LAST NIGHT LAST 7 DAYS AND SEASON PERFORMANCE. RIGHT NOW WE ONLY HAVE X SHARP RESULTS FOR TOTAL AND PL FOR SPREAD WE NEED BOTH THEIR RESULTS POSTED SO PEOPLE CAN USE ROI TO MAKE BETTING DECISIONS.
+
+5. props says soccer has no games today when it does, and ufc says loading, out of season sports should be listed above back to predicitons. 
+
+6. For any sport missing market odds from the espn api, we can get them from the kalshi api as a backup, market odds should be displayed for same day games, so if espn api doesn’t have it, we need to check kalshi before we put n/a
+
+
+7. blogs
+game preview articles to be concise, natural, and SEO-friendly. Write for real basketball fans, not search engines.
+	•	Start with a compelling introduction identifying the matchup, date, and key storyline.
+	•	Summarize each team's recent form using actual scores and results.
+	•	Explain what those results suggest about the upcoming matchup.
+	•	Use clear headings and natural keyword placement.
+	•	Eliminate repetitive sentences, duplicated information, generic filler, and awkward phrasing.
+	•	Make every preview unique to the teams playing.
+	•	Keep articles short (150–250 words).
+	•	Never invent statistics, injuries, or predictions.
+	•	Use professional sports-journalism language that Google can understand and readers actually want to read.
+8.  the i boxes over the models tell people how our models work I never asked for this to be added and it’s giving away our intellectual property. 

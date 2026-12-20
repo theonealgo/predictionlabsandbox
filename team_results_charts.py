@@ -758,7 +758,7 @@ def _nfl_results_last_night_date(html: str, games: list[dict] | None = None) -> 
 def _apply_nfl_consensus_from_cards(html: str, cards_html: str | None = None) -> str:
     """Replace Consensus last night / 7 / 30 with grades from the six card boxes."""
     html = html or ""
-    if "Consensus Based Betting Records" not in html:
+    if ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         return html
     cards = cards_html or html
     games = nfl_card_consensus_games(cards)
@@ -2130,7 +2130,7 @@ def four_model_chart_mismatches(html: str, cards_html: str | None = None) -> lis
 
 def _apply_four_model_consensus_meanings(html: str, cards_html: str | None = None) -> str:
     """Label 4-model consensus rows with Unanimous / Strong / Split / Disagreement."""
-    if not html or "Consensus Based Betting Records" not in html:
+    if not html or ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         return html
     if (
         "among the 4 live models" not in html
@@ -2595,7 +2595,7 @@ def _sync_nfl_consensus_last_night(html: str, cards_html: str | None = None) -> 
 def _has_signed_off_consensus_charts(html: str) -> bool:
     """MLB-shaped charts: dissent combos + PL vs Sportsbook with color bars."""
     html = html or ""
-    if "Consensus Based Betting Records" not in html:
+    if ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         return False
     if not re.search(r"unanimous|all but|Strong consensus", html, flags=re.I):
         return False
@@ -3116,6 +3116,22 @@ def apply_team_results_template(html: str, sport: str, view: str = "") -> str:
         and html.count("game-card") >= 3
         and "H2H Last 10" in html
     ):
+        # Cards and H2H are already on the page. Do not walk those again.
+        # The cards page was returning before the consensus, PL vs Market,
+        # and totals charts were added. Fill only those when they are missing.
+        if (
+            ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html)
+            or 'id="pl-books-pl-records"' not in html
+            or 'id="pl-totals-records"' not in html
+        ):
+            try:
+                from mlb_consensus_hub import inject_consensus_records_html
+
+                html = inject_consensus_records_html(
+                    html, sport=sport_u.lower(), chart_view=False,
+                )
+            except Exception:
+                pass
         return html
     html = _inject_toggle(html, sport_u, view_l)
     six_wrong_panel = sport_u in ("NFL", "NCAAF", "CFL") and _six_model_chart_broken(html)
@@ -5406,13 +5422,12 @@ def _inject_consensus_hist_chips(
                         hit = alt
                         folded, dissent = new_folded, remapped
                         lookup_key = alt_key
-            # NCAAB / NCAAW: blank Pick Confidence boxes (G2 / Takedown N/A) are
-            # counted as dissent, inventing keys like 3/6 all but G2+TD+Eff that
-            # never appear in graded season rows → baked "0-0". Treat blanks as
-            # agreeing with the majority and re-lookup (same idea as NHL remap).
-            if sport_u in ("NCAAB", "NCAAW") and (
-                hit is None or (hit[0] == 0 and hit[1] == 0)
-            ):
+            # NCAAB / NCAAW: a blank Pick Confidence box is not a dissent.
+            # Grinder2 / Takedown N/A was keyed as "4/6 all but Grinder2 and
+            # Takedown", which is the season row for games those models actually
+            # picked against the majority (or 0-0 when that row is empty).
+            # Drop the blank names and use the record of the models that posted.
+            if sport_u in ("NCAAB", "NCAAW"):
                 hm = re.search(r'data-home="([^"]*)"', stack[:2500], flags=re.I)
                 am = re.search(r'data-away="([^"]*)"', stack[:2500], flags=re.I)
                 home = html_lib.unescape(hm.group(1) if hm else "").strip()

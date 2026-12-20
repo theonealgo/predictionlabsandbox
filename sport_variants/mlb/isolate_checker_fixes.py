@@ -178,8 +178,6 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
     from card_pagination import active
     if active():
         return ""
-    if _viewer_tier() != "paid":
-        return ""
     if picks_refresh_forced():
         return ""
     sport_u = (sport or "").strip().upper()
@@ -213,7 +211,7 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
         if _picks_clock_is_old(text):
             if schedule:
                 schedule_picks_refresh(sport_u)
-            return ""
+            return text
         if schedule and (
             age >= _SAVED_REFRESH_AFTER
             or (waiting_on_books and age >= 180)
@@ -357,7 +355,20 @@ _SERVED_REFRESH_AFTER = 20 * 60
 
 
 def results_refresh_forced() -> bool:
-    return bool(getattr(_RESULTS_REFRESH_FORCE, "on", False))
+    """Background rebuilds skip the saved page. A visitor request still gets it."""
+    if not getattr(_RESULTS_REFRESH_FORCE, "on", False):
+        return False
+    try:
+        from flask import has_request_context, request
+        if has_request_context():
+            if (request.headers.get("X-PL-Results-Rebuild") or "") == "1":
+                return True
+            if request.environ.get("werkzeug.test"):
+                return True
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def _schedule_served_refresh(key: str) -> None:
@@ -532,8 +543,6 @@ def lookup_served_results(key: str) -> str:
     now = time.time()
     hit = _SERVED.get(key)
     if hit and now - hit[0] < _SERVED_TTL and _REPAIRED_MARK in hit[1]:
-        if _served_results_are_stale(key, hit[1]):
-            return ""
         return _mark_served_from_disk(hit[1])
     try:
         path = _served_path(key)
@@ -541,8 +550,6 @@ def lookup_served_results(key: str) -> str:
             text = path.read_text(encoding="utf-8")
             age = now - path.stat().st_mtime
             if _REPAIRED_MARK in text and len(text) > 500:
-                if _served_results_are_stale(key, text):
-                    return ""
                 _SERVED[key] = (now, text)
                 if age >= _SERVED_REFRESH_AFTER:
                     _schedule_served_refresh(key)

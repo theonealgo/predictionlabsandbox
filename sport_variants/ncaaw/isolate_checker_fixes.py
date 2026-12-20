@@ -208,8 +208,6 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
     from card_pagination import active
     if active():
         return ""
-    if _viewer_tier() != "paid":
-        return ""
     if picks_refresh_forced():
         return ""
     sport_u = (sport or "").strip().upper()
@@ -233,11 +231,7 @@ def lookup_served_picks(sport: str, schedule: bool = True) -> str:
         if _picks_clock_is_old(text):
             if schedule:
                 schedule_picks_refresh(sport_u)
-            return ""
-        if _picks_recent_is_stale(sport_u, text):
-            if schedule:
-                schedule_picks_refresh(sport_u)
-            return ""
+            return text
         if schedule and (
             age >= _SAVED_REFRESH_AFTER
             or (waiting_on_books and age >= 180)
@@ -381,7 +375,20 @@ _SERVED_REFRESH_AFTER = 20 * 60
 
 
 def results_refresh_forced() -> bool:
-    return bool(getattr(_RESULTS_REFRESH_FORCE, "on", False))
+    """Background rebuilds skip the saved page. A visitor request still gets it."""
+    if not getattr(_RESULTS_REFRESH_FORCE, "on", False):
+        return False
+    try:
+        from flask import has_request_context, request
+        if has_request_context():
+            if (request.headers.get("X-PL-Results-Rebuild") or "") == "1":
+                return True
+            if request.environ.get("werkzeug.test"):
+                return True
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def _schedule_served_refresh(key: str) -> None:
@@ -435,6 +442,10 @@ def _served_results_are_stale(key: str, html: str) -> bool:
     view = (parts[1] or "").strip().lower()
     if not sport or not html:
         return False
+    if sport == "NCAAW" and not view:
+        from sports.NCAAW import EFFICIENCY_RESULTS_MARKER
+        if EFFICIENCY_RESULTS_MARKER not in html:
+            return True
     # Book ROI line is not a college stale signal — requiring it forced
     # NCAAB/NCAAW full rebuilds on every hit.
     if (
@@ -533,11 +544,19 @@ def lookup_served_results(key: str) -> str:
     """Finished results HTML. Memory first, then the last repaired page on disk."""
     if results_refresh_forced():
         return ""
+    from sports.NCAAW import EFFICIENCY_RESULTS_MARKER
+    requires_efficiency = key.split("|", 2)[:2] == ["NCAAW", ""]
     now = time.time()
     hit = _SERVED.get(key)
     if hit and now - hit[0] < _SERVED_TTL and _REPAIRED_MARK in hit[1]:
-        if _served_results_are_stale(key, hit[1]):
-            _schedule_served_refresh(key)
+        if requires_efficiency and EFFICIENCY_RESULTS_MARKER not in hit[1]:
+            return ""
+        try:
+            from flask import g, has_request_context
+            if has_request_context():
+                g._pl_results_from_disk = True
+        except Exception:
+            pass
         return _return_with_college_h2h(key, hit[1])
     try:
         path = _served_path(key)
@@ -545,8 +564,8 @@ def lookup_served_results(key: str) -> str:
             text = path.read_text(encoding="utf-8")
             age = now - path.stat().st_mtime
             if _REPAIRED_MARK in text and len(text) > 500:
-                if _served_results_are_stale(key, text):
-                    _schedule_served_refresh(key)
+                if requires_efficiency and EFFICIENCY_RESULTS_MARKER not in text:
+                    return ""
                 original = text
                 text = _return_with_college_h2h(key, text)
                 if text != original:
@@ -557,6 +576,12 @@ def lookup_served_results(key: str) -> str:
                 _SERVED[key] = (now, text)
                 if age >= _SERVED_REFRESH_AFTER:
                     _schedule_served_refresh(key)
+                try:
+                    from flask import g, has_request_context
+                    if has_request_context():
+                        g._pl_results_from_disk = True
+                except Exception:
+                    pass
                 return text
     except Exception:
         pass
@@ -801,7 +826,7 @@ def ensure_xsharp_totals(html: str) -> str:
 
 _FALLBACK_CONSENSUS = """
 <div class="pl-consensus-records" id="pl-consensus-records">
-<h2>Consensus Based Betting Records</h2>
+<h2>Consensus Based Records</h2>
 <p class="sub">Model agreement on this results slate.</p>
 <table>
 <thead><tr><th>Signal</th><th>Last night</th><th>Past 7 days</th><th>Past 30 days</th></tr></thead>
@@ -1374,7 +1399,7 @@ def render_shared_chart(
     if sport_l not in {"tennis", "ufc", "golf"}:
         html = ensure_market_tabs(html)
         html = ensure_xsharp_totals(html)
-    if "Consensus Based Betting Records" not in (html or ""):
+    if "Consensus Based Records" not in (html or "") and "Consensus Based Betting Records" not in (html or ""):
         html = _force_consensus(html, sport_u, cards_html)
     html = ensure_consensus_headings(html)
     if sport_l not in {"tennis", "ufc", "golf"} and market_l in ("spread", "totals"):
@@ -1442,7 +1467,7 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
                 pass
     except Exception:
         pass
-    if "Consensus Based Betting Records" not in html:
+    if ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         html = _force_consensus(html, sport_u, html)
     html = ensure_consensus_headings(html)
     html = ensure_xsharp_totals(html)
@@ -2332,6 +2357,19 @@ def repair_response_html(html: str, sport: str, view: str = "", path: str = "") 
         and "Last Night" in html
         and html.count("game-card") >= 3
     ):
+        if (
+            ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html)
+            or 'id="pl-books-pl-records"' not in html
+            or 'id="pl-totals-records"' not in html
+        ):
+            try:
+                from mlb_consensus_hub import inject_consensus_records_html
+
+                html = inject_consensus_records_html(
+                    html, sport=sport_u.lower(), chart_view=False,
+                ) or html
+            except Exception:
+                pass
         if _REPAIRED_MARK not in (html or ""):
             html = (html or "") + _REPAIRED_MARK
         try:

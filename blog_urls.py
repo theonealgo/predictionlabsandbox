@@ -89,7 +89,7 @@ def article_description(post):
         if not away or not home:
             return str(post.get("meta_description") or post.get("excerpt") or "")
         text = (f"{away} vs {home}: {label} game preview for {date_label}, "
-                "with matchup details and model win probabilities.")
+                "with the teams' recent games and reported absences.")
     text = " ".join(text.split())
     return text if len(text) <= 160 else text[:157].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
 

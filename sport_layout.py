@@ -48,15 +48,7 @@ CONFERENCES = {
 }
 
 VIEW_SCRIPT = """<script>
-(function(){
-  var q = null, v = null;
-  try { q = new URLSearchParams(location.search).get('view'); } catch (e) {}
-  try {
-    if (q === 'classic' || q === 'kalshi') { localStorage.setItem('pl_view', q); }
-    v = localStorage.getItem('pl_view');
-  } catch (e) {}
-  document.documentElement.setAttribute('data-view', (q || v) === 'classic' ? 'classic' : 'kalshi');
-})();
+document.documentElement.setAttribute('data-view', 'classic');
 </script>"""
 
 STYLE = """<style>
@@ -248,8 +240,6 @@ def _open(sports, active, conf):
                     '</div>')
     return (
         '<script>window.PL_SPORT_CONF=' + json.dumps(conf) + ';</script>'
-        '<div class="pl-view-bar"><a class="kalshi-only" href="?view=classic">Classic view</a>'
-        '<a class="classic-only" href="?view=kalshi">New layout</a></div>'
         '<section class="pl-sport-grid">'
         '<aside class="pl-sport-side kalshi-only"><div class="pl-side-head">Sports</div>' + side + '</aside>'
         '<section class="pl-sport-main">'

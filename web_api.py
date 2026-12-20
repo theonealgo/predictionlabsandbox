@@ -31,7 +31,7 @@ def api_blog():
         offset = int(request.args.get('offset', '0'))
         limit = int(request.args.get('limit', str(PAGE_SIZE)))
         section = request.args.get('section') or None
-        if section not in (None, 'news', 'latest') or offset < 0 or not 1 <= limit <= MAX_PAGE_SIZE:
+        if section not in (None, 'news', 'previews', 'latest') or offset < 0 or not 1 <= limit <= MAX_PAGE_SIZE:
             raise ValueError
     except (TypeError, ValueError):
         return jsonify(error='Choose a valid article page.'), 400
@@ -49,6 +49,8 @@ def api_blog():
 def _start_prop_workers(state):
     if state.app.testing:
         return
+    from college_market_odds import start_backup
+    start_backup()
     import NHL77FINAL as site
     if os.getenv('PL_PROP_SETTLEMENT', '1') == '1':
         from props_service import start_settlement
@@ -286,9 +288,10 @@ def _face_chips_only(html):
 
 def _reword_cards(payload):
     """Card HTML with visitor wording (site_words), done once per built or loaded feed."""
+    from model_disclosure_privacy import strip_model_disclosures
     for card in payload.get('cards') or []:
         if card.get('html'):
-            card['html'] = _face_chips_only(card['html'])
+            card['html'] = strip_model_disclosures(_face_chips_only(card['html']))
     from site_words import WORDING_VERSION
     if payload.get('words') == WORDING_VERSION:
         return payload
@@ -371,6 +374,7 @@ def _cards(html):
             values[key] = found.group(1) if found else ''
         out.append({
             'html': block,
+            'game_id': (_GAME_ID.search(head).group(1) if _GAME_ID.search(head) else ''),
             'home': values['data-home'],
             'away': values['data-away'],
             'date': values['data-date'],
@@ -604,13 +608,23 @@ def api_soccer_leagues():
     """Read-only, date-separated league counts from the existing soccer board."""
     from soccer_nav_counts import counts
     today = datetime.now(_ET).date().isoformat()
+    # The member file can be an older slate with no games today. Use the
+    # saved feed that actually contains today's matches.
     payload = None
-    for tier in ('member', 'free', 'guest'):
+    for tier in ('guest', 'free', 'member'):
         saved = _saved_cards('soccer-picks', tier)
         if not saved:
             continue
-        payload = saved[1]
-        break
+        candidate = saved[1]
+        dates = {
+            str((card or {}).get('date') or '')[:10]
+            for card in (candidate.get('cards') or [])
+        }
+        if today in dates:
+            payload = candidate
+            break
+        if payload is None:
+            payload = candidate
     return jsonify(counts(payload, today))
 
 
@@ -964,6 +978,7 @@ def _page_order(card):
 _WARM_EVERY = 10 * 60
 _CARDS_FRESH = _WARM_EVERY
 _CARDS_KEEP = 7 * 24 * 3600
+_COLLEGE_SLATE_VERSION = 1
 _CARDS = {}  # (slug, tier) -> (saved at, payload)
 _CARDS_BUILDING = set()
 _CARDS_LOCK = threading.Lock()
@@ -1001,7 +1016,10 @@ def _build_cards(slug, tier, app, host, cookie, offset=0, limit=None):
             except Exception:
                 pass
         if limit is None:
-            html = _page_html(path, app, host, cookie)
+            from card_pagination import window
+            from sys import maxsize
+            with window(0, maxsize):
+                html = _page_html(path, app, host, cookie)
             page = None
         else:
             from card_pagination import window
@@ -1009,6 +1027,13 @@ def _build_cards(slug, tier, app, host, cookie, offset=0, limit=None):
                 html = _page_html(path, app, host, cookie)
     if not html or 'upstream data/model dependency failed' in html.lower():
         raise RuntimeError(f'Original sport renderer returned no page for {slug}')
+    # Reuse data the background renderer already fetched; never add visitor HTTP.
+    try:
+        from daily_slate_store import capture_cache
+        import NHL77FINAL as site
+        capture_cache(getattr(site, '_API_CACHE', {}), sport)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        logging.getLogger(__name__).warning('Schedule evidence unavailable for %s', sport)
     # Stamp Consensus Historical Record on classic HTML before extracting React
     # card feeds. NBA past30 lives on the results table — without this the
     # web_cards JSON keeps baked "Unanimous: 0-0" forever.
@@ -1082,6 +1107,8 @@ def _build_cards(slug, tier, app, host, cookie, offset=0, limit=None):
                           'shareImage': _share_image(html) if _share_images_enabled() else '',
                           'offset': offset,
                           'nextOffset': next_offset, 'hasMore': next_offset is not None})
+    if sport in ('NCAAB', 'NCAAW'):
+        payload['collegeSlateVersion'] = _COLLEGE_SLATE_VERSION
     # Kalshi numbers are premium-only (owner 2026-11-29) — never network-enrich guest/free.
     payload = _kalshi_payload_for_viewer(payload, sport, premium=(tier == 'member'))
     return payload
@@ -1092,6 +1119,12 @@ def _kalshi_payload_for_viewer(payload, sport, *, premium: bool):
     if not payload or not isinstance(payload, dict):
         return payload
     sport = (sport or '').upper()
+    if not premium and sport in ('NCAAB', 'NCAAW'):
+        from college_market_odds import strip_kalshi_moneylines
+        payload = dict(payload, cards=[
+            dict(card, html=strip_kalshi_moneylines(card.get('html') or ''))
+            for card in payload.get('cards') or []
+        ])
     try:
         from kalshi_nba import KALSHI_LIVE
         live = bool(KALSHI_LIVE)
@@ -1329,6 +1362,16 @@ def _payload_has_locked_member_chips(payload) -> bool:
 def _save_cards(slug, tier, payload, allow_empty=False):
     from slate_freshness import current_payload
     payload = current_payload(payload)
+    if slug.endswith('-picks'):
+        from daily_slate_store import feed_status
+        integrity = feed_status(slug, payload)
+        if integrity.get('state') == 'incomplete':
+            existing = _CARDS.get((slug, tier)) or _saved_cards(slug, tier)
+            if existing and feed_status(slug, existing[1]).get('state') == 'complete':
+                logging.getLogger(__name__).warning(
+                    'Preserving complete %s %s feed over incomplete rebuild', slug, tier,
+                )
+                return
     if not payload['cards'] and not allow_empty:
         return  # an empty page (a failed build) never replaces a good saved feed
     # Never persist a "member" feed that still shows Join Premium on the chips.
@@ -1505,6 +1548,12 @@ def start_cards_warmer(app):
 _CARD_ERRORS = {}
 
 
+def _college_feed_needs_upgrade(slug, payload):
+    return slug in ('ncaab-picks', 'ncaaw-picks') and (
+        (payload or {}).get('collegeSlateVersion') != _COLLEGE_SLATE_VERSION
+    )
+
+
 def _cards_for_tier(slug, tier):
     """Guest/free share the locked feed; never hand a member feed to a free visitor."""
     saved = _saved_cards(slug, tier)
@@ -1563,11 +1612,22 @@ def _cards_for_tier(slug, tier):
 
 def _start_full_cards(slug, tier, app):
     """One full build per sport and tier; every page of cards is cut from it."""
+    from daily_slate_store import feed_status, allow_repair
+    saved = _cards_for_tier(slug, tier)
+    incomplete = bool(saved and feed_status(
+        slug, saved[1], tier=tier, other_feed=globals().get('_saved_cards'),
+    ).get('state') == 'incomplete')
+    if incomplete and not allow_repair(slug, tier):
+        return False
     # Boot grace only blocks *extra* SSR when a disk feed already exists.
     # A cold miss must start building or the React page stays on "Loading games…"
     # for the whole grace window (and Results never enable).
-    if _in_boot_grace() and _cards_for_tier(slug, tier):
-        return False
+    if _in_boot_grace():
+        saved = _cards_for_tier(slug, tier)
+        if saved and not _college_feed_needs_upgrade(slug, saved[1]):
+            from daily_slate_store import feed_status
+            if feed_status(slug, saved[1], tier=tier, other_feed=globals().get('_saved_cards')).get('state') != 'incomplete':
+                return False
     with _CARDS_LOCK:
         if (slug, tier) in _CARDS_BUILDING:
             return True
@@ -1594,18 +1654,40 @@ def _start_full_cards(slug, tier, app):
     return True
 
 
-def _card_in_span(card, span):
-    """Today, and `span` calendar days after today. Blank dates stay (undated upcoming bouts)."""
+def _upcoming_game_day_cards(cards, span):
+    """Today, plus the next `span` dates that have a game.
+
+    Empty calendar days do not count. A Monday NFL slate with span 2 is
+    Monday, Thursday, and Saturday — not Tuesday and Wednesday.
+    Blank dates stay (undated upcoming bouts). Finished games stay out.
+    """
     today = datetime.now(ZoneInfo("America/New_York")).date()
-    end = today + timedelta(days=span)
-    raw = str((card or {}).get("date") or "")[:10]
-    if not raw:
-        return True
-    try:
-        day = datetime.strptime(raw, "%Y-%m-%d").date()
-    except ValueError:
-        return True
-    return today <= day <= end
+    upcoming = []
+    undated = []
+    for card in cards or []:
+        if (card or {}).get("isFinal") is True:
+            continue
+        raw = str((card or {}).get("date") or "")[:10]
+        if not raw:
+            undated.append(card)
+            continue
+        try:
+            day = datetime.strptime(raw, "%Y-%m-%d").date()
+        except ValueError:
+            undated.append(card)
+            continue
+        if day < today:
+            continue
+        upcoming.append((day, card))
+    days = sorted({day for day, _card in upcoming})
+    future = [day for day in days if day > today]
+    keep = set(future[:max(int(span or 0), 0)])
+    if today in days:
+        keep.add(today)
+    elif int(span or 0) > 0:
+        keep = set(days[:max(int(span or 0), 1)])
+    chosen = [card for day, card in upcoming if day in keep]
+    return chosen + undated
 
 
 _NCAAW_ODDS_TIP = "odds currently unavailable"
@@ -1784,6 +1866,76 @@ def _card_league_label(card: dict) -> str:
     return (m.group(1) if m else '').strip()
 
 
+_PL_PROJ_RE = re.compile(
+    r'proj-model pl">Prediction Lab</span>\s*<span class="proj-val">([^<]*)</span>',
+    re.I,
+)
+
+
+def _level_projected_score(text: str) -> bool:
+    """True when the Prediction Lab projected score is the same on both sides."""
+    parts = re.split(r'\s+[–—-]\s+', text or '', maxsplit=1)
+    if len(parts) != 2:
+        return False
+
+    def goal(side: str):
+        match = re.search(r'(\d+(?:\.\d+)?)\s*$', side)
+        return float(match.group(1)) if match else None
+
+    away, home = goal(parts[0]), goal(parts[1])
+    return away is not None and home is not None and abs(away - home) < 1e-6
+
+
+def _stamp_soccer_level_draw(card):
+    """Soccer only. A level projected score is a draw. No new market box."""
+    if not isinstance(card, dict):
+        return card
+    html = card.get('html') or ''
+    if 'pl-v2-draw-note' in html and 'data-soccer-draw-pick="1"' in html:
+        return card
+    match = _PL_PROJ_RE.search(html)
+    if not match or not _level_projected_score(match.group(1)):
+        return card
+    if 'data-soccer-draw-pick="1"' not in html:
+        html = html.replace(
+            'class="pl-pick-v2"',
+            'class="pl-pick-v2" data-soccer-draw-pick="1"',
+            1,
+        )
+    title = 'Prediction Confidence (6-Model Consensus)</div>'
+    if 'pl-v2-draw-note' not in html and title in html:
+        html = html.replace(
+            title,
+            title + '<span class="pl-v2-draw-note" style="color:#1d4ed8;font-weight:800">Draw</span>',
+            1,
+        )
+    if html == (card.get('html') or ''):
+        return card
+    stamped = dict(card)
+    stamped['html'] = html
+    return stamped
+
+
+def _stamp_college_market_odds(cards, sport):
+    """NCAAB / NCAAW only. Paint stored lines, then Kalshi when both sides are real."""
+    if sport not in ('NCAAB', 'NCAAW'):
+        return cards
+    try:
+        from college_market_odds import apply_market_odds
+        from NHL77FINAL import get_db_connection
+        conn = get_db_connection()
+        try:
+            from flask import has_request_context
+            from flask_login import current_user
+            from auth_system import is_premium_user
+            premium = bool(has_request_context() and current_user.is_authenticated and is_premium_user())
+            return apply_market_odds(cards, sport, conn, network=False, allow_kalshi=premium)
+        finally:
+            conn.close()
+    except Exception:
+        return cards
+
+
 def _filter_cards_by_league(cards, league: str | None):
     """Soccer (and similar): page within one league so the first 10 are that league."""
     raw = (league or '').strip()
@@ -1808,18 +1960,26 @@ def _filter_cards_by_league(cards, league: str | None):
 
 def _card_page(slug, tier, app, offset, limit, span=None, league=None):
     from slate_freshness import current_payload
+    from daily_slate_store import feed_status
     saved = _cards_for_tier(slug, tier)
     if saved and time.time()-saved[0] < _CARDS_KEEP:
         sport = _sport_for(slug)
+        integrity = feed_status(slug, saved[1], tier=tier, other_feed=globals().get('_saved_cards'))
         # In-season sports: a past-only feed stays "fresh" for days and the React
         # span filter then shows an empty slate. Force a rebuild when nothing
         # upcoming remains (NCAAB today-miss, UFC next-card miss, etc.).
         needs_rebuild = (
             slug.endswith('-picks')
-            and _sport_in_season_for_cards(sport)
             and (
-                not _feed_has_upcoming(saved[1])
-                or (span is not None and int(span) >= 2 and _feed_missing_near_slate(saved[1], span))
+                _college_feed_needs_upgrade(slug, saved[1])
+                or integrity.get('state') == 'incomplete'
+                or (
+                    _sport_in_season_for_cards(sport)
+                    and (
+                        not _feed_has_upcoming(saved[1])
+                        or (span is not None and int(span) >= 2 and _feed_missing_near_slate(saved[1], span))
+                    )
+                )
             )
         )
         # Do NOT queue pick-v2 upgrades here — that stamped a full SSR rebuild
@@ -1835,13 +1995,8 @@ def _card_page(slug, tier, app, offset, limit, span=None, league=None):
         source = payload['cards']
         used_next = False
         if span is not None:
-            spanned = [card for card in source if _card_in_span(card, span)]
-            # Finals still fall in the calendar span — without this, soccer/NCAAB
-            # return a full "today" page of finished cards and React shows empty.
-            upcoming_span = [
-                card for card in spanned
-                if (card or {}).get('isFinal') is not True
-            ]
+            # Next days that have games, not the next empty calendar days.
+            upcoming_span = _upcoming_game_day_cards(source, span)
             if upcoming_span:
                 source = upcoming_span
             elif _sport_in_season_for_cards(sport):
@@ -1853,6 +2008,10 @@ def _card_page(slug, tier, app, offset, limit, span=None, league=None):
                     source = upcoming_span
             else:
                 source = upcoming_span
+        if sport == 'SOCCER':
+            source = [_stamp_soccer_level_draw(card) for card in source]
+        if sport in ('NCAAB', 'NCAAW'):
+            source = _stamp_college_market_odds(source, sport)
         if league:
             source = _filter_cards_by_league(source, league)
         total = len(source)
@@ -1870,7 +2029,7 @@ def _card_page(slug, tier, app, offset, limit, span=None, league=None):
         return {**payload, 'cards': cards, 'total': total, 'offset': offset,
                 'nextOffset': next_offset, 'hasMore': next_offset is not None,
                 'refreshing': False, 'nextAvailable': used_next,
-                'upgrading': bool(needs_rebuild)}, 200
+                'upgrading': bool(needs_rebuild), 'slateIntegrity': integrity}, 200
     if time.time()-_CARD_ERRORS.get((slug, tier), 0) < 15:
         return {'error': 'Games could not be loaded. Please retry.', 'cards': []}, 503
     # One cold build at a time (semaphore inside _start_full_cards). Homepage stays
@@ -1882,6 +2041,34 @@ def _card_page(slug, tier, app, offset, limit, span=None, league=None):
     return {'cards': [], 'total': None, 'css': '', 'shareImage': '', 'offset': offset,
             'nextOffset': offset, 'hasMore': True, 'building': True,
             'refreshing': True, 'retryAfter': retry}, 202
+
+
+def _fill_ncaaf_card_faces(payload, sport):
+    """NCAAF card feeds can store a blank Market Consensus face. Paint the stored percent before the free strip copies it."""
+    if sport != 'NCAAF' or not payload:
+        return payload
+    cards = payload.get('cards') or []
+    if not cards:
+        return payload
+    try:
+        from sport_variant import sport_scope
+        with sport_scope('ncaaf'):
+            from isolate_checker_fixes import fill_ncaaf_market_consensus_face
+    except Exception:
+        return payload
+    filled = []
+    changed = False
+    for card in cards:
+        if not isinstance(card, dict):
+            filled.append(card)
+            continue
+        html = card.get('html') or ''
+        painted = fill_ncaaf_market_consensus_face(html) or html
+        if painted != html:
+            card = dict(card, html=painted)
+            changed = True
+        filled.append(card)
+    return dict(payload, cards=filled) if changed else payload
 
 
 def _lock_cards_for_viewer(payload, tier, logged_in=False):
@@ -1915,6 +2102,7 @@ def api_cards(slug):
     else:
         tier = 'free' if logged_in else 'guest'
     app = current_app._get_current_object()
+    from daily_slate_store import feed_status
     if 'limit' in request.args:
         try:
             limit = int(request.args['limit'])
@@ -1923,7 +2111,9 @@ def api_cards(slug):
                 raise ValueError
             span = request.args.get('span')
             span = None if span is None else int(span)
-            if span not in (None, 0, 2):
+            # 0 = today, 2 = the next-two-days button. NFL also asks for the
+            # rest of its Thursday / Sunday / Monday week (at most 6 days).
+            if span is not None and not 0 <= span <= 6:
                 raise ValueError
             league = (request.args.get('league') or '').strip() or None
             if league and len(league) > 80:
@@ -1954,11 +2144,16 @@ def api_cards(slug):
                 full, cards=cards, total=len(full.get('cards') or []),
                 offset=0, nextOffset=None, hasMore=False,
                 building=False, refreshing=False,
+                slateIntegrity=feed_status(slug, full, tier=tier, other_feed=globals().get('_saved_cards')),
             )
             _kalshi_sport = _sport_for(slug)
             payload = _kalshi_payload_for_viewer(
                 payload, _kalshi_sport, premium=(tier == 'member'),
             )
+            if _kalshi_sport == 'SOCCER':
+                from soccer_draw_labels import stamp_payload
+                payload = stamp_payload(payload, _stamp_soccer_level_draw)
+            payload = _fill_ncaaf_card_faces(payload, _kalshi_sport)
             payload = _lock_cards_for_viewer(payload, tier, logged_in)
             response = jsonify(payload)
             response.headers['Cache-Control'] = 'private, max-age=30'
@@ -1972,10 +2167,10 @@ def api_cards(slug):
         # slice back to disk — that shrank NCAAB/NBA feeds to 10 cards and hid
         # "Load more" even when 40+ games were on the slate.
         paged = 'limit' in request.args
-        if tier == 'member' and sport in {'NHL', 'NFL', 'NCAAB', 'NCAAW', 'NCAAF', 'NBA', 'WNBA'}:
+        if tier == 'member' and sport in {'NHL', 'NFL', 'NCAAB', 'NCAAW', 'NCAAF', 'NBA', 'WNBA', 'MLB', 'CFL', 'SOCCER', 'TENNIS', 'UFC'}:
             from market_card_refresh import refresh as refresh_market_cards
             from NHL77FINAL import DATABASE
-            payload = refresh_market_cards(payload, sport, DATABASE)
+            payload = refresh_market_cards(payload, sport, DATABASE, market_only=True)
             if sport == 'NHL':
                 from pl_line_repair import refresh as refresh_pl_cards
                 payload = refresh_pl_cards(payload, DATABASE)
@@ -1999,6 +2194,7 @@ def api_cards(slug):
         if sport == 'NCAAW':
             payload = _stamp_ncaaw_unavailable_odds(payload)
         payload = _kalshi_payload_for_viewer(payload, sport, premium=(tier == 'member'))
+        payload = _fill_ncaaf_card_faces(payload, sport)
         payload = _lock_cards_for_viewer(payload, tier, logged_in)
         response = jsonify(payload)
         response.status_code = status
@@ -2011,6 +2207,9 @@ def api_cards(slug):
     age = time.time() - saved[0] if saved else None
     if saved and age < _CARDS_KEEP:
         payload = saved[1]
+        integrity = feed_status(slug, payload, tier=tier, other_feed=globals().get('_saved_cards'))
+        if _college_feed_needs_upgrade(slug, payload) or integrity.get('state') == 'incomplete':
+            _start_full_cards(slug, tier, app)
     else:
         _start_full_cards(slug, tier, app)
         if saved:
@@ -2026,6 +2225,9 @@ def api_cards(slug):
             return response
     from slate_freshness import current_payload
     payload = _ensure_live_share_image(current_payload(payload), slug)
+    payload = dict(payload, slateIntegrity=feed_status(
+        slug, payload, tier=tier, other_feed=globals().get('_saved_cards'),
+    ))
     if payload['suppressed_stale_predictions']:
         with _CARDS_LOCK:
             start = (slug, tier) not in _CARDS_BUILDING
@@ -2037,10 +2239,20 @@ def api_cards(slug):
                              daemon=True).start()
     payload['refreshing'] = (slug, tier) in _CARDS_BUILDING
     sport = _sport_for(slug)
-    if tier == 'member' and sport in {'NHL', 'NFL', 'NCAAB', 'NCAAW', 'NCAAF', 'NBA', 'WNBA'}:
+    if sport in ('NCAAB', 'NCAAW'):
+        cards = _stamp_college_market_odds(payload.get('cards') or [], sport)
+        # Response-only copies: H2H stamping must not mutate the saved feed.
+        cards = [dict(card) for card in cards]
+        try:
+            from h2h_last3 import stamp_card_list
+            stamp_card_list(cards)
+        except Exception:
+            logging.getLogger(__name__).exception('NCAAB H2H card repair failed')
+        payload = dict(payload, cards=cards)
+    if tier == 'member' and sport in {'NHL', 'NFL', 'NCAAB', 'NCAAW', 'NCAAF', 'NBA', 'WNBA', 'MLB', 'CFL', 'SOCCER', 'TENNIS', 'UFC'}:
         from market_card_refresh import refresh as refresh_market_cards
         from NHL77FINAL import DATABASE
-        payload = refresh_market_cards(payload, sport, DATABASE)
+        payload = refresh_market_cards(payload, sport, DATABASE, market_only=True)
         if sport == 'NHL':
             from pl_line_repair import refresh as refresh_pl_cards
             payload = refresh_pl_cards(payload, DATABASE)
@@ -2060,6 +2272,10 @@ def api_cards(slug):
             except Exception:
                 pass
     payload = _kalshi_payload_for_viewer(payload, sport, premium=(tier == 'member'))
+    if sport == 'SOCCER':
+        from soccer_draw_labels import stamp_payload
+        payload = stamp_payload(payload, _stamp_soccer_level_draw)
+    payload = _fill_ncaaf_card_faces(payload, sport)
     limit = request.args.get('limit', type=int)
     if limit:
         payload = dict(payload, cards=payload['cards'][:limit])
@@ -2069,11 +2285,19 @@ def api_cards(slug):
 
 @api.route('/api/web/sports/<slug>/results')
 def api_results(slug):
+    import sqlite3
     sport = _sport_for(slug)
     if not sport:
         return jsonify({'error': 'unknown sport'}), 404
-    from NHL77FINAL import _web_results_html
-    return jsonify({'html': _web_results_html(sport)})
+    from NHL77FINAL import _web_results_html, DATABASE
+    from results_roi import augment
+    from model_disclosure_privacy import strip_model_disclosures
+    html = strip_model_disclosures(_web_results_html(sport))
+    try:
+        html = augment(html, sport, DATABASE)
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        current_app.logger.warning('Recorded-price results report unavailable for %s', sport)
+    return jsonify({'html': html})
 
 
 _GOLF_PICKER_TOKEN = re.compile(
