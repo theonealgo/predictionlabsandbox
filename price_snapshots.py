@@ -12,12 +12,13 @@ history even when nobody opens its page. Set PRICE_SNAPSHOTS=0 to turn both off.
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import os
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,16 @@ def _float(v):
 def _not_started(game: dict) -> bool:
     if game.get("home_score") is not None or game.get("actual_home_score") is not None:
         return False
+    if game.get("away_score") is not None or game.get("actual_away_score") is not None:
+        return False
+    if str(game.get("status") or "").lower() in {"final", "complete", "completed", "closed", "post", "status_final"}:
+        return False
+    try:
+        start = datetime.fromisoformat(str(game.get("event_date") or game.get("start_time")).replace("Z", "+00:00"))
+        if start.tzinfo is not None and start <= datetime.now(start.tzinfo):
+            return False
+    except (ValueError, TypeError):
+        pass
     day = str(game.get("date") or game.get("game_date") or "")[:10]
     try:
         return datetime.strptime(day, "%Y-%m-%d").date() >= datetime.now(ET).date()
@@ -152,28 +163,78 @@ def record(sport: str, game: dict, row: dict) -> None:
 def _upcoming(conn, sport: str) -> list[dict]:
     today = datetime.now(ET).date()
     last = today + timedelta(days=SWEEP_DAYS)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(predictions)")}
+    game_columns = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
+    join = ""
+    home = "p.actual_home_score" if "actual_home_score" in columns else "NULL"
+    away = "p.actual_away_score" if "actual_away_score" in columns else "NULL"
+    status = "''"
+    if {"game_id", "sport", "home_score", "away_score"} <= game_columns:
+        join = "LEFT JOIN games g ON g.game_id=p.game_id AND g.sport=p.sport"
+        home = f"COALESCE({home},g.home_score)"
+        away = f"COALESCE({away},g.away_score)"
+        if "status" in game_columns:
+            status = "g.status"
+    snapshot = "p.lock_card_json" if "lock_card_json" in columns else "NULL"
     rows = conn.execute(
-        "SELECT game_id, game_date, home_team_id, away_team_id, league, actual_home_score "
-        "FROM predictions WHERE sport = ? AND game_date BETWEEN ? AND ? "
-        "AND actual_home_score IS NULL",
+        f"SELECT p.game_id,p.game_date,p.home_team_id,p.away_team_id,p.league,{home},{away},{snapshot} "
+        f"FROM predictions p {join} WHERE p.sport=? AND p.game_date BETWEEN ? AND ? "
+        f"AND {home} IS NULL AND {away} IS NULL "
+        f"AND lower(COALESCE({status},'')) NOT IN "
+        "('final','complete','completed','closed','post','status_final','status_final_ot')",
         (sport, today.isoformat(), last.isoformat() + "~"),
     ).fetchall()
     seen, out = set(), []
-    for gid, gd, h, a, league, score in rows:
+    for gid, gd, h, a, league, score, away_score, raw in rows:
         if not gid or gid in seen:
             continue
         seen.add(gid)
-        out.append({"game_id": gid, "game_date": gd, "home_team_id": h,
-                    "away_team_id": a, "league": league, "actual_home_score": score})
+        game = {"game_id": gid, "game_date": gd, "home_team_id": h,
+                "away_team_id": a, "league": league, "actual_home_score": score,
+                "actual_away_score": away_score}
+        try:
+            saved = json.loads(raw or "{}")
+            if isinstance(saved, dict):
+                for key in ("event_date", "start_time"):
+                    if saved.get(key):
+                        game[key] = saved[key]
+        except (ValueError, TypeError):
+            pass
+        from verified_event_times import get_start
+        verified = get_start(sport, gid, str(gd)[:10], h, a)
+        if verified:
+            game["event_date"] = verified
+        if _not_started(game):
+            out.append(game)
     return out
+
+
+def _ensure_betting_line_columns(conn) -> None:
+    """Add spread/total price columns to betting_lines if they don't exist yet."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(betting_lines)")}
+    for col_def in (
+        "spread_price_home INTEGER",
+        "spread_price_away INTEGER",
+        "over_price INTEGER",
+        "under_price INTEGER",
+    ):
+        col_name = col_def.split()[0]
+        if col_name not in cols:
+            try:
+                conn.execute(f"ALTER TABLE betting_lines ADD COLUMN {col_def}")
+            except sqlite3.OperationalError:
+                pass  # column may have been added by a concurrent migration
 
 
 def save_book_line(sport: str, game: dict, row: dict) -> bool:
     """Write the sportsbook line to betting_lines, which the picks cards read.
 
     A moneyline estimated from the spread is never stored as a book price.
+    Spread and total prices are preserved when ESPN Core API returns them.
     """
     if not _db_path or not row or not game.get("game_id"):
+        return False
+    if not _not_started(game):
         return False
     spread, total = _float(row.get("spread")), _float(row.get("total"))
     home_ml = away_ml = None
@@ -181,14 +242,19 @@ def save_book_line(sport: str, game: dict, row: dict) -> bool:
         home_ml, away_ml = _int(row.get("home_moneyline")), _int(row.get("away_moneyline"))
         if home_ml is None or away_ml is None:
             home_ml = away_ml = None
+    spread_price_home = _int(row.get("spread_price_home"))
+    spread_price_away = _int(row.get("spread_price_away"))
+    over_price = _int(row.get("total_over_price"))
+    under_price = _int(row.get("total_under_price"))
     if spread is None and total is None and home_ml is None:
         return False
     gid = str(game["game_id"])
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now(timezone.utc).isoformat()
     try:
         with _lock:
             conn = _connect()
             try:
+                _ensure_betting_line_columns(conn)
                 last = conn.execute(
                     "SELECT id FROM betting_lines WHERE sport = ? AND game_id = ? "
                     "ORDER BY fetched_at DESC LIMIT 1",
@@ -198,19 +264,34 @@ def save_book_line(sport: str, game: dict, row: dict) -> bool:
                     conn.execute(
                         "UPDATE betting_lines SET spread = COALESCE(?, spread), "
                         "total = COALESCE(?, total), home_moneyline = COALESCE(?, home_moneyline), "
-                        "away_moneyline = COALESCE(?, away_moneyline), source = ?, fetched_at = ? "
+                        "away_moneyline = COALESCE(?, away_moneyline), "
+                        "spread_price_home = COALESCE(?, spread_price_home), "
+                        "spread_price_away = COALESCE(?, spread_price_away), "
+                        "over_price = COALESCE(?, over_price), "
+                        "under_price = COALESCE(?, under_price), "
+                        "source = ?, fetched_at = ? "
                         "WHERE id = ?",
-                        (spread, total, home_ml, away_ml, "pl_book_odds_api", now, last[0]),
+                        (
+                            spread, total, home_ml, away_ml,
+                            spread_price_home, spread_price_away,
+                            over_price, under_price,
+                            "pl_book_odds_api", now, last[0],
+                        ),
                     )
                 else:
                     conn.execute(
                         "INSERT INTO betting_lines (sport, game_id, game_date, home_team, away_team, "
-                        "spread, total, home_moneyline, away_moneyline, source, fetched_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "spread, total, home_moneyline, away_moneyline, "
+                        "spread_price_home, spread_price_away, over_price, under_price, "
+                        "source, fetched_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             sport, gid, str(game.get("game_date") or "")[:10],
                             game.get("home_team_id"), game.get("away_team_id"),
-                            spread, total, home_ml, away_ml, "pl_book_odds_api", now,
+                            spread, total, home_ml, away_ml,
+                            spread_price_home, spread_price_away,
+                            over_price, under_price,
+                            "pl_book_odds_api", now,
                         ),
                     )
                 conn.commit()

@@ -1542,6 +1542,8 @@ def _nhl_read_fallback() -> str:
     """Any saved NHL HTML we can return without rebuilding on the request."""
     for path in (
         _NHL_RESULTS_DISK,
+        _CARDS_CACHE_DIR / "served_NHL___free.html",
+        _CARDS_CACHE_DIR / "served_NHL_.html",
         Path("/data/nhl_results_last_good.html"),
         Path("nhl_results_last_good.html"),
     ):
@@ -2131,6 +2133,142 @@ def _nhl_write_last7_recent(html: str, faces: dict) -> str:
     return html[: match.start()] + col + html[match.end() :]
 
 
+def _nhl_last7_book_roi(html: str) -> dict[str, str]:
+    """ROI for the cards inside the Last 7 dates, from the stored price of the side picked."""
+    week = re.search(
+        r"Last 7 Days [^<]{0,180}?(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})",
+        html or "",
+        flags=re.I,
+    )
+    if not week:
+        return {}
+    start, end = week.group(1), week.group(2)
+    try:
+        import nba_book_roi
+
+        by_id, by_teams = nba_book_roi.cached_prices(_app_db_path(), "NHL")
+    except Exception:
+        return {}
+    models = (
+        "Grinder2",
+        "Takedown",
+        "Edge",
+        "XSharp",
+        "Sharp Consensus",
+        "Efficiency",
+    )
+    buckets = {name: [0.0, 0] for name in models}
+    spread = [0.0, 0]
+    total = [0.0, 0]
+    for card in re.split(r'(?=<div class="game-card\b)', html)[1:]:
+        dated = re.search(r'data-date="(\d{4}-\d{2}-\d{2})"', card)
+        if not dated or not (start <= dated.group(1) <= end):
+            continue
+        home = re.search(r'data-home="([^"]*)"', card)
+        away = re.search(r'data-away="([^"]*)"', card)
+        gid = re.search(r'data-game-id="([^"]*)"', card)
+        game = {
+            "game_id": gid.group(1) if gid else "",
+            "date": dated.group(1),
+            "home": home.group(1) if home else "",
+            "away": away.group(1) if away else "",
+        }
+        price = nba_book_roi._price_for(game, by_id, by_teams) or {}
+        for box in re.finditer(
+            r'<div class="pc-box\s+([^"]*)">\s*<div class="pc-name">([^<]+)</div>'
+            r'[\s\S]*?<div class="pc-side\s+(\w+)">',
+            card,
+        ):
+            label = re.sub(r"\s+", " ", box.group(2)).strip()
+            if label not in buckets:
+                continue
+            parts = box.group(1).split()
+            if "correct" not in parts and "wrong" not in parts:
+                continue
+            side = box.group(3)
+            american = price.get("home_ml") if side == "home" else price.get("away_ml")
+            profit = nba_book_roi.american_unit_profit(american, "correct" in parts)
+            if profit is None:
+                continue
+            buckets[label][0] += profit
+            buckets[label][1] += 1
+        spread_blob = re.search(
+            r'Spread pick</span>\s*<span class="sf-val">([\s\S]*?)</span>',
+            card,
+        )
+        blob = spread_blob.group(1) if spread_blob else ""
+        if "pick-ok" in blob or "pick-no" in blob:
+            action_m = re.search(r'data-spread-action="([^"]+)"', card)
+            action = (action_m.group(1) if action_m else "").lower()
+            juice = None
+            if action == "home":
+                juice = price.get("spread_price_home")
+            elif action == "away":
+                juice = price.get("spread_price_away")
+            if juice is None:
+                juice = -110
+            profit = nba_book_roi.american_unit_profit(juice, "pick-ok" in blob)
+            if profit is not None:
+                spread[0] += profit
+                spread[1] += 1
+        total_blob_m = re.search(
+            r'Total pick</span>\s*<span class="sf-val">([\s\S]*?)</span>',
+            card,
+        )
+        total_blob = total_blob_m.group(1) if total_blob_m else ""
+        if "pick-ok" in total_blob or "pick-no" in total_blob:
+            if re.search(r"\bOver\b", total_blob):
+                pick = "OVER"
+            elif re.search(r"\bUnder\b", total_blob):
+                pick = "UNDER"
+            else:
+                pick = ""
+            if pick:
+                juice = price.get("over_price" if pick == "OVER" else "under_price")
+                if juice is None:
+                    juice = -110
+                profit = nba_book_roi.american_unit_profit(juice, "pick-ok" in total_blob)
+                if profit is not None:
+                    total[0] += profit
+                    total[1] += 1
+    labels = {
+        name: nba_book_roi._fmt(units, n)
+        for name, (units, n) in buckets.items()
+        if n
+    }
+    if labels.get("Sharp Consensus"):
+        labels["Market Consensus"] = labels["Sharp Consensus"]
+    spread_label = nba_book_roi._fmt(spread[0], spread[1])
+    total_label = nba_book_roi._fmt(total[0], total[1])
+    if spread_label:
+        labels["Prediction Lab Spread"] = spread_label
+    if total_label:
+        labels["XSharp Over/Under"] = total_label
+    return {name: text for name, text in labels.items() if text}
+
+
+def _nhl_paint_last7_roi(html: str, labels: dict[str, str]) -> str:
+    if not html or not labels or "Last 7 Days" not in html:
+        return html
+    week = re.search(r"Last 7 Days [^<]{0,180}?\(\d+\s+games?\)", html, flags=re.I)
+    if not week:
+        return html
+    stop = html.find("<h2", week.end())
+    if stop < 0:
+        stop = min(len(html), week.end() + 8000)
+    chunk = html[week.end():stop]
+    for name, text in labels.items():
+        chunk, _n = re.subn(
+            rf'(<div class="daily-model">[^<]*{re.escape(name)}</div>'
+            rf'[\s\S]*?<div class="daily-rec">)ROI [^<]+(</div>)',
+            rf"\g<1>{text}\2",
+            chunk,
+            count=1,
+            flags=re.I,
+        )
+    return html[: week.end()] + chunk + html[stop:]
+
+
 def nhl_sync_last7_model_tallies(html: str) -> str:
     """Last 7 moneyline and spread use every grade already marked in that window."""
     if not html or "Last 7" not in html:
@@ -2142,7 +2280,8 @@ def nhl_sync_last7_model_tallies(html: str) -> str:
     if not faces.get("models"):
         return html
     html = _nhl_write_last7_daily(html, faces)
-    return _nhl_unify_any(_nhl_write_last7_recent(html, faces))
+    html = _nhl_unify_any(_nhl_write_last7_recent(html, faces))
+    return _nhl_paint_last7_roi(html, _nhl_last7_book_roi(html))
 
 
 def nhl_fit_confidence_names(html: str) -> str:

@@ -476,11 +476,6 @@ export default function DogsPage() {
             src={resultsSrc}
             onLoad={(event) => {
               trimFrame(event.currentTarget);
-              const frame = event.currentTarget;
-              try {
-                const next = frame?.contentDocument?.documentElement?.scrollHeight || 0;
-                if (frame && next > 80) frame.style.height = `${next}px`;
-              } catch (_) { /* keep the stylesheet height */ }
             }}
           />
         ) : (

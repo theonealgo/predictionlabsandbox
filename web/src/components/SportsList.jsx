@@ -30,6 +30,7 @@ export default function SportsList({ activeSlug }) {
   const [tournaments, setTournaments] = useState(null);
   const [leagueCounts, setLeagueCounts] = useState({});
   const [tomorrowCounts, setTomorrowCounts] = useState({});
+  const [drawToday, setDrawToday] = useState(0);
   const [tennisEvents, setTennisEvents] = useState([]);
   const [sportsMenuOpen, setSportsMenuOpen] = useState(false);
 
@@ -54,8 +55,9 @@ export default function SportsList({ activeSlug }) {
         if (!alive) return;
         setLeagueCounts(data.today || {});
         setTomorrowCounts(data.tomorrow || {});
+        setDrawToday(Number(data.draws_today || 0));
       })
-      .catch(() => { if (alive) setLeagueCounts({}); });
+      .catch(() => { if (alive) { setLeagueCounts({}); setDrawToday(0); } });
     getJson('/api/web/tennis-events')
       .then((data) => { if (alive) setTennisEvents(data.events || []); })
       .catch(() => { if (alive) setTennisEvents([]); });
@@ -74,8 +76,11 @@ export default function SportsList({ activeSlug }) {
   const byKey = Object.fromEntries(shown.map((sport) => [sport.key, sport]));
   const activeKey = (sports.find((sport) => sport.slug === activeSlug) || {}).key;
   const path = window.location.pathname.replace(/\/+$/, '');
-  const featured = shown.filter((sport) => sport.status === 'Today' || todayCount(sport) > 0);
-  const other = shown.filter((sport) => !(sport.status === 'Today' || todayCount(sport) > 0));
+  const alwaysFeatured = new Set(['NBA', 'NHL', 'MLB', 'NFL', 'SOCCER', 'NCAAB', 'NCAAF']);
+  const inFeatured = (sport) => sport.status === 'Today' || todayCount(sport) > 0
+    || (sport.status === 'In season' && alwaysFeatured.has(sport.key));
+  const featured = shown.filter(inFeatured);
+  const other = shown.filter((sport) => !inFeatured(sport));
   const todayTotal = shown.reduce((sum, sport) => sum + todayCount(sport), 0);
 
   return (
@@ -164,6 +169,7 @@ export default function SportsList({ activeSlug }) {
 
           if (single) {
             const sport = members[0];
+            const gamesToday = todayCount(sport);
             return (
               <a
                 key={group.name}
@@ -171,8 +177,10 @@ export default function SportsList({ activeSlug }) {
                 className={`pl-nav-group-link${holdsActive ? ' is-active' : ''}`}
                 onClick={() => setSportsMenuOpen(false)}
               >
-                <span>{group.name}</span>
-                <span className={`pl-nav-status${sport.status === 'Today' ? ' today' : ''}`}>{sport.statusText}</span>
+                <span>{group.name} <Count value={gamesToday} /></span>
+                {gamesToday > 0 ? null : (
+                  <span className={`pl-nav-status${sport.status === 'Today' ? ' today' : ''}`}>{sport.statusText}</span>
+                )}
               </a>
             );
           }
@@ -198,13 +206,14 @@ export default function SportsList({ activeSlug }) {
               : group.leagues
                 ? SOCCER_LEAGUES.filter((item) => item && item !== 'All').map((item) => {
                   const name = typeof item === 'string' ? item : (item.label || item.slug || '');
+                  const todayN = name === 'Soccer Draws'
+                    ? Number(drawToday || 0)
+                    : Number(leagueCounts[name] || 0);
                   return {
                     label: name,
                     href: `${publicPath(members[0].slug)}?league=${encodeURIComponent(name)}`,
-                    status: leagueCounts[name]
-                      ? `Today · ${leagueCounts[name]}`
-                      : (tomorrowCounts[name] ? `Tomorrow · ${tomorrowCounts[name]}` : ''),
-                    today: Boolean(leagueCounts[name]),
+                    status: todayN >= 1 ? `Today · ${todayN}` : '',
+                    today: todayN >= 1,
                     active: holdsActive && new URLSearchParams(window.location.search).get('league') === name,
                   };
                 })
@@ -233,8 +242,8 @@ export default function SportsList({ activeSlug }) {
                     <span className="pl-nav-status">Loading…</span>
                   )}
                   {items.map((item) => (
-                    <a key={item.href + item.label} href={item.href} className={`pl-nav-item${item.active ? ' is-active' : ''}`} onClick={() => setSportsMenuOpen(false)}>
-                      <span>{item.label}</span>
+                    <a key={item.href + item.label} href={item.href} className={`pl-nav-item${item.active ? ' is-active' : ''}${item.today ? ' is-today' : ''}`} onClick={() => setSportsMenuOpen(false)}>
+                      <span>{item.label}{item.count > 0 ? <Count value={item.count} /> : null}</span>
                       {item.status ? (
                         <span className={`pl-nav-status${item.today ? ' today' : ''}`}>{item.status}</span>
                       ) : null}

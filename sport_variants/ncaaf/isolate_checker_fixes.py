@@ -2279,6 +2279,8 @@ def repair_picks_html(html: str, sport: str) -> str:
         except Exception:
             pass
     html = refresh_predictions_share_image(html, sport_u)
+    if sport_u == "NCAAF":
+        html = fill_ncaaf_market_consensus_face(html)
     return html
 
 
@@ -2456,6 +2458,7 @@ def repair_response_html(html: str, sport: str, view: str = "", path: str = "") 
             html = fill_ncaaf_edge_from_spread(html)
             html = reprice_ncaaf_cloned_moneylines(html)
             html = fill_ncaaf_locked_lines(html)
+            html = fill_ncaaf_market_consensus_face(html)
             try:
                 from team_results_charts import _inject_ncaaf_consensus_hist_chips
                 html = _inject_ncaaf_consensus_hist_chips(html)
@@ -4870,4 +4873,55 @@ def align_asr_with_season_boards(html: str) -> str:
     if new_block != block:
         html = html.replace(block, new_block, 1)
     return html
+
+
+def fill_ncaaf_market_consensus_face(html: str) -> str:
+    """Put the stored Sharp Consensus under each team name when that face percent is blank.
+
+    Prediction Confidence already has the same consensus. This only paints a
+    blank Market Consensus face from the card's stored home consensus.
+    """
+    if not html or "Market Consensus" not in html or "data-pick-card" not in html:
+        return html
+    parts = re.split(r"(?=<div\b[^>]*\bdata-pick-card\b)", html, flags=re.I)
+    if len(parts) < 2:
+        return html
+    face_re = re.compile(
+        r'(<div class="[^"]*prob-label">Market Consensus</div>\s*<div class="win-pct">)(?:—|&mdash;|–)(</div>)',
+        flags=re.I,
+    )
+    out = [parts[0]]
+    changed = False
+    for stack in parts[1:]:
+        if "Market Consensus" not in stack or not face_re.search(stack):
+            out.append(stack)
+            continue
+        home = None
+        match = re.search(r'data-m-consensus="([^"]*)"', stack, flags=re.I)
+        if match and match.group(1).strip():
+            try:
+                home = float(match.group(1))
+            except ValueError:
+                home = None
+        if home is None:
+            out.append(stack)
+            continue
+        if home <= 1.0:
+            home *= 100.0
+        home = round(home, 1)
+        away = round(100.0 - home, 1)
+        faces = [away, home]
+        idx = {"n": 0}
+
+        def _paint(found, faces=faces, idx=idx):
+            side = faces[idx["n"]] if idx["n"] < len(faces) else None
+            idx["n"] += 1
+            if side is None:
+                return found.group(0)
+            return f'{found.group(1)}{side}<span class="unit">%</span>{found.group(2)}'
+
+        filled = face_re.sub(_paint, stack, count=2)
+        changed = changed or filled != stack
+        out.append(filled)
+    return "".join(out) if changed else html
 

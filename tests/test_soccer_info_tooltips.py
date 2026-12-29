@@ -89,18 +89,17 @@ _PICK_CONF_SNIPPET = """
 """
 
 
-def test_soccer_model_taxonomy_legend_and_edge_market_aware_tip():
+def test_model_methodology_is_not_exposed_but_value_tooltip_is_preserved():
     out = apply_soccer_info_tooltips(_PICK_CONF_SNIPPET, kind="picks")
-    assert 'data-pl-soccer-model-taxonomy="1"' in out
-    assert "Independent models: Grinder2, Takedown, XSharp" in out
-    assert "Market-aware: Edge, Sharp Consensus" in out
-    assert "Strategy: Efficiency" in out
+    assert 'data-pl-soccer-model-taxonomy="1"' not in out
+    assert "Independent models:" not in out
+    assert "Market-aware:" not in out
+    assert "Strategy: Efficiency" not in out
     tips = " ".join(_attr(btn, "data-tip") for btn in _BTN.findall(out))
-    assert "Market-aware when book prices" in tips
-    assert "Independent model" in tips
-    assert "Strategy view based on our spread lean" in tips
-    # Value Edge chip tip stays distinct from the Edge model tip.
+    assert "Market-aware when book prices" not in tips
+    assert "Independent model" not in tips
+    assert "Strategy view based on our spread lean" not in tips
+    # Preserve unrelated value/data information, not the model's construction.
     assert "Difference between our win probability" in tips
-    # Idempotent legend.
     twice = apply_soccer_info_tooltips(out, kind="picks")
-    assert twice.count('data-pl-soccer-model-taxonomy="1"') == 1
+    assert twice == out

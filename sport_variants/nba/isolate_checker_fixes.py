@@ -901,7 +901,7 @@ def ensure_xsharp_totals(html: str) -> str:
 
 _FALLBACK_CONSENSUS = """
 <div class="pl-consensus-records" id="pl-consensus-records">
-<h2>Consensus Based Betting Records</h2>
+<h2>Consensus Based Records</h2>
 <p class="sub">Model agreement on this results slate.</p>
 <table>
 <thead><tr><th>Signal</th><th>Last night</th><th>Past 7 days</th><th>Past 30 days</th></tr></thead>
@@ -931,11 +931,21 @@ _FALLBACK_CONSENSUS = """
 def ensure_consensus_headings(html: str) -> str:
     if not html:
         return html
-    if "Consensus Based Betting Records" in html and "PL vs Sportsbook" in html:
+    has_consensus = (
+        "Consensus Based Records" in html
+        or "Consensus Based Betting Records" in html
+    )
+    has_pl = "PL vs Sportsbook" in html or "PL vs Market" in html
+    if has_consensus and has_pl:
         if "cons-bar" not in html:
+            heading = (
+                "Consensus Based Betting Records"
+                if "Consensus Based Betting Records" in html
+                else "Consensus Based Records"
+            )
             html = html.replace(
-                "Consensus Based Betting Records",
-                'Consensus Based Betting Records</h2><div class="cons-bar"><i></i></div><h2 class="sr-only">',
+                heading,
+                heading + '</h2><div class="cons-bar"><i></i></div><h2 class="sr-only">',
                 1,
             )
         return html
@@ -1484,12 +1494,21 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
         return html
     if _REPAIRED_MARK in html:
         sport_u = (sport or "").strip().upper()
-        if "6/6 unanimous" in html and sport_u not in {"TENNIS", "UFC", "GOLF"}:
-            try:
-                html = align_consensus_last_night_from_cards(html, sport_u, cards_html=html)
-            except Exception:
-                pass
-        return html
+        view_l = (view or "").strip().lower()
+        chart_missing_sections = (
+            sport_u == "NBA"
+            and view_l in ("chart", "tabs", "markets", "tabbed", "")
+            and _nba_results_chart_incomplete(html)
+        )
+        if chart_missing_sections:
+            html = html.replace(_REPAIRED_MARK, "")
+        else:
+            if "6/6 unanimous" in html and sport_u not in {"TENNIS", "UFC", "GOLF"}:
+                try:
+                    html = align_consensus_last_night_from_cards(html, sport_u, cards_html=html)
+                except Exception:
+                    pass
+            return html
     sport_u = (sport or "").strip().upper()
     view_l = (view or "").strip().lower()
     is_chart = view_l in ("chart", "tabs", "markets", "tabbed", "spread", "totals")
@@ -1504,7 +1523,15 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
             _persist_cards_html(sport_u, html)
         already = (
             "<!-- team-results-charts -->" in html
-            and "Consensus Based Betting Records" in html
+            and (
+                "Consensus Based Records" in html
+                or "Consensus Based Betting Records" in html
+            )
+            and (
+                "6/6 unanimous" in html
+                if sport_u == "NBA"
+                else "4/4 unanimous" in html
+            )
         )
         if not already:
             html = apply_team_results_template(html, sport_u, view=view_l if is_chart else "")
@@ -1517,7 +1544,7 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
                 pass
     except Exception:
         pass
-    if "Consensus Based Betting Records" not in html:
+    if ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         html = _force_consensus(html, sport_u, html)
     html = ensure_consensus_headings(html)
     html = ensure_xsharp_totals(html)
@@ -1568,15 +1595,55 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
         except Exception:
             pass
     if sport_u == "NBA":
+        nba_cards = _cards_html_for_align(sport_u, html) or html
         try:
-            html = nba_consensus_from_cards(
-                html, None if not is_chart else (_cards_html_for_align(sport_u, "") or None)
-            )
+            html = nba_consensus_from_cards(html, nba_cards)
         except Exception:
             pass
         html = _nba_totals_panel_from_recent(html)
+        try:
+            html = nba_pl_vs_market_from_cards(html, nba_cards)
+        except Exception:
+            pass
+        if is_chart and _nba_results_chart_incomplete(html):
+            html = restore_nba_chart_consensus(html)
     if _REPAIRED_MARK not in html:
         html += _REPAIRED_MARK
+    return html
+
+
+def restore_nba_chart_consensus(html: str) -> str:
+    """Put the 6-model Consensus Based Records and PL vs Market back on the NBA chart."""
+    if not html:
+        return html
+    cards = _cards_html_for_align("NBA", "") or ""
+    if not cards or cards.count("game-card") < 3:
+        try:
+            cards = lookup_served_results(results_serve_key("NBA")) or cards
+        except Exception:
+            pass
+    source = cards if cards and cards.count("game-card") >= 3 else html
+    if (
+        "Consensus Based Records" not in html
+        and "Consensus Based Betting Records" not in html
+    ) or ("PL vs Market" not in html and "PL vs Sportsbook" not in html):
+        try:
+            from mlb_consensus_hub import inject_consensus_records_html
+
+            rebuilt = inject_consensus_records_html(
+                html,
+                sport="nba",
+                chart_view=True,
+                fallback_html=source if source != html else None,
+            )
+            if rebuilt:
+                html = rebuilt
+        except Exception:
+            pass
+    html = nba_consensus_from_cards(html, source)
+    html = nba_pl_vs_market_from_cards(html, source)
+    if "Model agreement on this results slate." in html and "6/6 unanimous" in html:
+        html = html.replace(_FALLBACK_CONSENSUS, "")
     return html
 
 
@@ -2408,6 +2475,11 @@ def repair_response_html(html: str, sport: str, view: str = "", path: str = "") 
     path_l = (path or "").lower()
     sport_u = (sport or "").strip().upper()
     if "results" in path_l and _REPAIRED_MARK in (html or ""):
+        view_l = (view or "").strip().lower()
+        missing_chart_sections = sport_u == "NBA" and _nba_results_chart_incomplete(html)
+        if missing_chart_sections:
+            html = html.replace(_REPAIRED_MARK, "")
+            html = repair_results_html(html, sport_u, view)
         html = _attach_three_way_charts(html, sport_u, view)
         try:
             store_served_results(_request_results_key(sport_u), html)
@@ -3134,12 +3206,61 @@ def repair_nba_results_layout(html: str) -> str:
 
 
 
-# ── NBA consensus from the cards (added 2026-10-07) ─────────────────────────
-# NBA cards print a different number of live models per game (late-season
-# cards have all six, earlier ones fewer). Each card is bucketed against the
-# models it actually shows, so every graded card lands in exactly one row.
+# ── NBA consensus from the cards ───────────────────────────────────────────
+# Consensus Based Records is the pregame majority among the 6 live models.
+# A card missing any of those six graded picks is left out of the table.
 
 _NBA_MODEL_ORDER = ("Grinder2", "Takedown", "Edge", "XSharp", "Sharp Consensus", "Efficiency")
+_NBA_MODEL_ALIASES = {
+    "Market Consensus": "Sharp Consensus",
+    "Sharp Consensus": "Sharp Consensus",
+}
+
+
+def _nba_model_name(name: str) -> str:
+    raw = (name or "").strip()
+    return _NBA_MODEL_ALIASES.get(raw, raw)
+
+
+def _nba_side_grade(side: str) -> bool | None:
+    text = side or ""
+    if "✅" in text or "✓" in text:
+        return True
+    if "❌" in text or "✗" in text:
+        return False
+    return None
+
+
+def _nba_results_chart_incomplete(html: str) -> bool:
+    """True when the NBA chart is not the 6-model table plus a consistent PL vs Market."""
+    html = html or ""
+    if "among the 6 live models" not in html or "6/6 unanimous" not in html:
+        return True
+    if re.search(r'class="bucket">\s*(?:4/4|3/3|2/3|5/5)\b', html):
+        return True
+    if "Model agreement on this results slate." in html:
+        return True
+    if "PL vs Market" not in html and "PL vs Sportsbook" not in html:
+        return True
+    if "PL favorite" not in html:
+        return True
+    if "Market favorite" not in html and "Books favorite" not in html:
+        return True
+    if "PL vs Market disagree" not in html and "PL vs Books disagree" not in html:
+        return True
+    if "PL and Market agree" not in html and "PL and Books agree" not in html:
+        return True
+    m = re.search(
+        r'class="signal">(?:Market|Books) favorite</td>\s*<td>\s*(\d+)-(\d+)'
+        r"[\s\S]{0,160}?\((\d+)%\)",
+        html,
+    )
+    if not m:
+        return bool(re.search(r'class="signal">(?:Market|Books) favorite</td>\s*<td>\s*[1-9]', html))
+    wins, losses, pct = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if wins + losses and abs(round(100.0 * wins / (wins + losses)) - pct) > 1:
+        return True
+    return False
 
 
 def _nba_card_consensus(html: str) -> list[dict]:
@@ -3155,18 +3276,17 @@ def _nba_card_consensus(html: str) -> list[dict]:
                 r'<div class="pc-side[^"]*"[^>]*>([^<]*)</div>',
                 card[:25000],
             ):
-                name = name.strip()
+                name = _nba_model_name(name)
                 if name not in _NBA_MODEL_ORDER or name in picks:
                     continue
-                team = re.sub(r"[✅❌]", "", side).strip()
+                team = re.sub(r"[✅❌✓✗]", "", side).strip()
                 if not team or team.upper() in ("N/A", "NA", "—", "-"):
                     continue
-                if "✅" in side:
-                    picks[name] = (team, True)
-                elif "❌" in side:
-                    picks[name] = (team, False)
-            panel = len(picks)
-            if panel < 3:
+                graded = _nba_side_grade(side)
+                if graded is None:
+                    continue
+                picks[name] = (team, graded)
+            if len(picks) != 6:
                 continue
             counts: dict[str, int] = {}
             for team, _ok in picks.values():
@@ -3175,21 +3295,21 @@ def _nba_card_consensus(html: str) -> list[dict]:
             if list(counts.values()).count(maj_n) > 1:
                 continue  # even split: no majority
             maj = next(t for t, n in counts.items() if n == maj_n)
-            dissent = [n for n in _NBA_MODEL_ORDER if n in picks and picks[n][0] != maj]
+            dissent = [n for n in _NBA_MODEL_ORDER if picks[n][0] != maj]
             label = (
-                f"{panel}/{panel} unanimous"
+                "6/6 unanimous"
                 if not dissent
-                else f"{maj_n}/{panel} — all but " + " and ".join(dissent)
+                else f"{maj_n}/6 — all but " + " and ".join(dissent)
             )
-            ok = next(picks[n][1] for n in _NBA_MODEL_ORDER if n in picks and picks[n][0] == maj)
-            games.append({"date": dk, "label": label, "panel": panel, "maj": maj_n,
+            ok = next(picks[n][1] for n in _NBA_MODEL_ORDER if picks[n][0] == maj)
+            games.append({"date": dk, "label": label, "panel": 6, "maj": maj_n,
                           "grade": "WIN" if ok else "LOSS"})
     return games
 
 
 def nba_consensus_from_cards(html: str, cards_html: str | None = None) -> str:
     """Rebuild the NBA consensus rows from the graded cards (cards and chart)."""
-    if not html or "Consensus Based Betting Records" not in html:
+    if not html or ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         return html
     cards = cards_html or html
     games = _nba_card_consensus(cards)
@@ -3236,15 +3356,225 @@ def nba_consensus_from_cards(html: str, cards_html: str | None = None) -> str:
             f"<td>{_cell(ln, True)}</td><td>{_cell(p7, True)}</td><td>{_cell(p30, True)}</td></tr>"
         )
     start = html.find("Consensus Based Betting Records")
+    if start < 0:
+        start = html.find("Consensus Based Records")
     tb = html.find("<tbody>", start)
     te = html.find("</tbody>", tb)
     nxt = html.find("PL vs Sportsbook", start)
+    if nxt < 0:
+        nxt = html.find("PL vs Market", start)
     if tb < 0 or te < 0 or (0 <= nxt < te):
         return html
     html = html[: tb + len("<tbody>")] + "".join(rows) + html[te:]
-    return re.sub(
-        r"Moneyline on the pregame majority among the \d+ live models\.",
-        "Moneyline on the pregame majority among the live models shown on each card.",
+    html = re.sub(
+        r"(Moneyline on the pregame majority among the )\d+( live models\.)",
+        r"\g<1>6\2",
         html,
         count=1,
     )
+    return html
+
+
+def _nba_parse_ml(raw: str) -> float | None:
+    text = (raw or "").replace("+", "").replace("−", "-").replace("—", "").strip()
+    if not text or text in {"-", "–", "N/A", "NA"}:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _nba_fav_side(away_ml: str, home_ml: str) -> str | None:
+    away, home = _nba_parse_ml(away_ml), _nba_parse_ml(home_ml)
+    if away is None or home is None or away == home:
+        return None
+    return "AWAY" if away < home else "HOME"
+
+
+def _nba_grade_ml(side: str | None, away_score: int, home_score: int) -> str | None:
+    if side not in ("HOME", "AWAY"):
+        return None
+    if home_score == away_score:
+        return "PUSH"
+    home_won = home_score > away_score
+    if side == "HOME":
+        return "WIN" if home_won else "LOSS"
+    return "WIN" if not home_won else "LOSS"
+
+
+def _nba_roi_text(bets: list[tuple[float, str]]) -> str:
+    units = 0.0
+    n = 0
+    for price, grade in bets:
+        if grade not in ("WIN", "LOSS"):
+            continue
+        if grade == "WIN":
+            units += price / 100.0 if price > 0 else 100.0 / abs(price)
+        else:
+            units -= 1.0
+        n += 1
+    if not n:
+        return ""
+    pct = 100.0 * units / n
+    sign = "+" if pct > 0 else ""
+    return f"ROI {sign}{pct:.1f}%"
+
+
+def _nba_pl_market_games(html: str) -> list[dict]:
+    games: list[dict] = []
+    chunks = re.split(r'<div id="date-(\d{4}-\d{2}-\d{2})"', html or "")
+    it = iter(chunks[1:])
+    for dk in it:
+        content = next(it, "")
+        for card in re.split(r'(?=<div class="game-card\b)', content)[1:]:
+            scores = re.findall(r'class="final-score[^"]*">\s*(\d+)\s*<', card)
+            if len(scores) < 2:
+                continue
+            try:
+                away_score, home_score = int(scores[0]), int(scores[1])
+            except ValueError:
+                continue
+            books: list[str] = []
+            pls: list[str] = []
+            for src, num in re.findall(
+                r'class="ml-src[^"]*">\s*(Books|Market|Prediction Lab|Predictionlab)\s*</span>'
+                r'[\s\S]{0,120}?class="ml-num[^"]*">\s*([^<]+)',
+                card,
+                flags=re.I,
+            ):
+                if src.strip().lower() in ("books", "market"):
+                    books.append(num.strip())
+                else:
+                    pls.append(num.strip())
+            book_side = _nba_fav_side(books[0], books[1]) if len(books) >= 2 else None
+            pl_side = _nba_fav_side(pls[0], pls[1]) if len(pls) >= 2 else None
+            if book_side is None and pl_side is None:
+                continue
+            book_price = None
+            pl_price = None
+            if book_side == "AWAY" and books:
+                book_price = _nba_parse_ml(books[0])
+            elif book_side == "HOME" and len(books) >= 2:
+                book_price = _nba_parse_ml(books[1])
+            if pl_side == "AWAY" and pls:
+                pl_price = _nba_parse_ml(pls[0])
+            elif pl_side == "HOME" and len(pls) >= 2:
+                pl_price = _nba_parse_ml(pls[1])
+            games.append(
+                {
+                    "date": dk,
+                    "book_side": book_side,
+                    "pl_side": pl_side,
+                    "book_grade": _nba_grade_ml(book_side, away_score, home_score),
+                    "pl_grade": _nba_grade_ml(pl_side, away_score, home_score),
+                    "book_price": book_price,
+                    "pl_price": pl_price,
+                }
+            )
+    return games
+
+
+def nba_pl_vs_market_from_cards(html: str, cards_html: str | None = None) -> str:
+    """Rebuild PL vs Market so each window's W-L, percent, bar, and ROI match."""
+    if not html or ("PL vs Market" not in html and "PL vs Sportsbook" not in html):
+        return html
+    cards = cards_html or html
+    games = _nba_pl_market_games(cards)
+    if not games:
+        return html
+    from datetime import date as _date, timedelta as _td
+
+    night = re.search(r"Last Night's NBA Results\s*[—–-]\s*(\d{4}-\d{2}-\d{2})", cards)
+    week = re.search(
+        r"Last 7 Days [^<]{0,160}?(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})", cards
+    )
+    ln_key = night.group(1) if night else max(g["date"] for g in games)
+    try:
+        ln_d = _date.fromisoformat(ln_key)
+    except ValueError:
+        return html
+    lo7, hi7 = (week.group(1), week.group(2)) if week else ((ln_d - _td(days=6)).isoformat(), ln_key)
+    lo30 = (ln_d - _td(days=29)).isoformat()
+
+    def window(lo: str, hi: str) -> list[dict]:
+        return [g for g in games if lo <= g["date"] <= hi]
+
+    def slices(rows: list[dict]) -> dict[str, list[tuple[str, float | None]]]:
+        books: list[tuple[str, float | None]] = []
+        pl: list[tuple[str, float | None]] = []
+        agree: list[tuple[str, float | None]] = []
+        disagree: list[tuple[str, float | None]] = []
+        for g in rows:
+            if g.get("book_grade") in ("WIN", "LOSS"):
+                books.append((g["book_grade"], g.get("book_price")))
+            b, p = g.get("book_side"), g.get("pl_side")
+            if b not in ("HOME", "AWAY") or p not in ("HOME", "AWAY"):
+                continue
+            if b == p and g.get("book_grade") in ("WIN", "LOSS"):
+                agree.append((g["book_grade"], g.get("book_price")))
+                pl.append((g["book_grade"], g.get("pl_price")))
+            elif b != p and g.get("pl_grade") in ("WIN", "LOSS"):
+                disagree.append((g["pl_grade"], g.get("pl_price")))
+                pl.append((g["pl_grade"], g.get("pl_price")))
+        return {"books": books, "pl": pl, "disagree": disagree, "agree": agree}
+
+    ln = slices(window(ln_key, ln_key))
+    p7 = slices(window(lo7, hi7))
+    p30 = slices(window(lo30, ln_key))
+    if not ln["books"] and not ln["pl"]:
+        return html
+
+    try:
+        from mlb_consensus_hub import _consensus_record_cell
+    except Exception:
+        _consensus_record_cell = None
+
+    def cell(items: list[tuple[str, float | None]], roi: bool) -> str:
+        grades = [g for g, _p in items]
+        if not grades:
+            return "0-0"
+        roi_label = ""
+        if roi:
+            bets = [(p, g) for g, p in items if p is not None]
+            roi_label = _nba_roi_text(bets)
+        if _consensus_record_cell is not None:
+            return _consensus_record_cell(
+                [{"grade": g} for g in grades], bar=True, empty="0-0", roi=roi_label
+            )
+        return f"{grades.count('WIN')}-{grades.count('LOSS')}"
+
+    market_label = "Market favorite" if "Market favorite" in html else "Books favorite"
+    disagree_label = (
+        "PL vs Market disagree" if "PL vs Market disagree" in html else "PL vs Books disagree"
+    )
+    agree_label = "PL and Market agree" if "PL and Market agree" in html else "PL and Books agree"
+    rows = (
+        (market_label, "books"),
+        ("PL favorite", "pl"),
+        (disagree_label, "disagree"),
+        (agree_label, "agree"),
+    )
+    body = "".join(
+        f'<tr><td class="signal">{label}</td>'
+        f"<td>{cell(ln[key], True)}</td>"
+        f"<td>{cell(p7[key], True)}</td>"
+        f"<td>{cell(p30[key], False)}</td></tr>"
+        for label, key in rows
+    )
+    start = html.find("PL vs Market")
+    if start < 0:
+        start = html.find("PL vs Sportsbook")
+    tb = html.find("<tbody>", start)
+    te = html.find("</tbody>", tb)
+    if start < 0 or tb < 0 or te < 0:
+        return html
+    html = html[: tb + len("<tbody>")] + body + html[te:]
+    html = re.sub(
+        r"(PL vs (?:Market|Sportsbook)[\s\S]{0,900}?Last night \()\d{4}-\d{2}-\d{2}(\))",
+        rf"\g<1>{ln_key}\2",
+        html,
+        count=1,
+        flags=re.I,
+    )
+    return html

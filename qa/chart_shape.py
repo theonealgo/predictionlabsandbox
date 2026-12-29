@@ -13,6 +13,19 @@ import re
 from datetime import date, datetime, timedelta
 
 ML_CHART = "Consensus Based Betting Records"
+_CONSENSUS_TITLES = ("Consensus Based Betting Records", "Consensus Based Records")
+
+
+def consensus_chart_at(html: str) -> int:
+    """Index of the consensus chart title. Either wording counts."""
+    text = html or ""
+    found = [text.find(title) for title in _CONSENSUS_TITLES]
+    found = [at for at in found if at >= 0]
+    return min(found) if found else -1
+
+
+def has_consensus_chart(html: str) -> bool:
+    return consensus_chart_at(html) >= 0
 PL_VS_BOOKS = "PL vs Market"
 OU_CHART_DOT = "Prediction Lab · XSharp — Totals"
 OU_CHART_AMP = "Prediction Lab & XSharp — Totals"
@@ -28,7 +41,7 @@ _ML_ONLY_LINE_SPORTS = frozenset({"tennis", "ufc", "golf"})
 
 def has_dissent_consensus(html: str) -> bool:
     html = html or ""
-    if ML_CHART not in html:
+    if not has_consensus_chart(html):
         return False
     if not re.search(r"unanimous|all but", html, flags=re.I):
         return False
@@ -92,7 +105,7 @@ def missing_signed_off_charts(
 ) -> list[str]:
     html = html or ""
     missing: list[str] = []
-    if ML_CHART not in html:
+    if not has_consensus_chart(html):
         missing.append(ML_CHART)
     elif not re.search(r"unanimous|all but|Strong consensus", html, flags=re.I):
         missing.append("Consensus dissent rows (N/N unanimous / all but)")
@@ -439,7 +452,7 @@ def six_model_chart_issues(html: str, sport: str = "") -> list[str]:
     if sport_u not in _SIX_MODEL_SPORTS:
         return []
     html = html or ""
-    if "Consensus Based Betting Records" not in html:
+    if not has_consensus_chart(html):
         return []
     issues: list[str] = []
     if re.search(
@@ -547,7 +560,7 @@ def team_results_template_issues(
         issues.append(f"{sport_u} results has no shared game cards")
     if "date-nav" not in html and n_dates < 1:
         issues.append(f"{sport_u} results missing the shared date nav")
-    if "Consensus Based Betting Records" not in html:
+    if not has_consensus_chart(html):
         issues.append(
             f"{sport_u} results missing shared Consensus Based Betting Records"
         )
@@ -571,7 +584,7 @@ def team_chart_template_issues(html: str, sport: str = "") -> list[str]:
     if not html:
         return [f"{sport_u} chart view did not load"]
     issues: list[str] = []
-    if "Consensus Based Betting Records" not in html:
+    if not has_consensus_chart(html):
         issues.append(f"{sport_u} chart view missing Consensus Based Betting Records")
     board = (
         "Season Performance",
@@ -1022,12 +1035,12 @@ def _first_col_records(block: str, row_pat: str) -> list[str]:
 def consensus_empty_vs_tally_issues(html: str) -> list[str]:
     """FAIL when last-night consensus is all 0-0 but the daily tally graded games."""
     text = _plain_results_text(html)
-    if ML_CHART not in text:
+    if not has_consensus_chart(text):
         return []
     games = _last_night_game_count(text)
     if games < 1:
         return []
-    start = text.find(ML_CHART)
+    start = consensus_chart_at(text)
     end = text.find(PL_VS_BOOKS, start + 1)
     block = text[start : end if end > start else start + 4000]
     recs = _first_col_records(
@@ -1208,7 +1221,7 @@ def _six_model_games_from_cards(html: str, sport: str = "") -> list[dict]:
 
 def _displayed_consensus_last_night(html: str) -> dict[str, tuple[int, int, int]]:
     rows: dict[str, tuple[int, int, int]] = {}
-    start = (html or "").find(ML_CHART)
+    start = consensus_chart_at(html)
     if start < 0:
         return rows
     end = (html or "").find(PL_VS_BOOKS, start + 1)
@@ -1232,7 +1245,7 @@ def six_model_consensus_from_cards_issues(
 ) -> list[str]:
     """FAIL when Consensus last-night W-L does not match the 6 model picks on the cards."""
     html = html or ""
-    if ML_CHART not in html or "6/6 unanimous" not in html:
+    if not has_consensus_chart(html) or "6/6 unanimous" not in html:
         return []
     cards = cards_html or html
     games = _six_model_games_from_cards(cards, sport)
@@ -1878,7 +1891,7 @@ def nba_last_season_gap_issues(html: str) -> list[str]:
     issues = []
     if "Season Performance" not in text and "Moneyline Accuracy" not in text:
         issues.append("NBA last-season results have no Season Performance / moneyline board")
-    if ML_CHART not in html:
+    if not has_consensus_chart(html):
         issues.append("NBA last-season results missing Consensus Based Betting Records")
     if PL_VS_BOOKS not in html:
         issues.append("NBA last-season results missing PL vs Market")
@@ -1927,7 +1940,7 @@ def nhl_chart_view_missing_issues(chart_html: str, cards_html: str = "") -> list
     chart_html = chart_html or ""
     if not chart_html:
         return ["NHL /nhl-results?view=chart did not load"]
-    if ML_CHART not in chart_html and "cons-bar" not in chart_html:
+    if not has_consensus_chart(chart_html) and "cons-bar" not in chart_html:
         return ["NHL chart view does not exist (no Consensus Based Betting Records)"]
     cards = cards_html or ""
     if cards and chart_html == cards:
@@ -1955,7 +1968,7 @@ def nfl_chart_not_mlb_issues(chart_html: str) -> list[str]:
     if not html:
         return ["NFL chart view did not load"]
     issues = six_model_chart_issues(html, "NFL")
-    if "Consensus Based Betting Records" not in html:
+    if not has_consensus_chart(html):
         issues.append("NFL chart view missing Consensus Based Betting Records")
     for marker in _NFL_CHART_CARD_BOARD:
         if marker in html:
@@ -2465,7 +2478,7 @@ def cfl_chart_consensus_issues(html: str) -> list[str]:
     if not html:
         return ["CFL chart HTML empty"]
     issues: list[str] = []
-    if "Consensus Based Betting Records" not in html:
+    if not has_consensus_chart(html):
         issues.append("CFL chart missing Consensus Based Betting Records")
     if "6/6" not in html and "unanimous" not in html.lower():
         issues.append("CFL chart missing 6/6 unanimous consensus row")
@@ -2835,7 +2848,7 @@ def tennis_chart_same_as_cards_issues(cards_html: str, chart_html: str) -> list[
             "Tennis Cards view missing results analytics "
             "(Best Performing / Last Night · Last 7 · Season)"
         )
-    if "Consensus Based Betting Records" not in cards_html:
+    if not has_consensus_chart(cards_html):
         issues.append("Tennis Cards view missing Consensus Based Betting Records")
     if "class=\"bucket\"" not in cards_html and "class='bucket'" not in cards_html:
         if "<table" not in cards_html or "Past 7 days" not in cards_html:
@@ -2866,7 +2879,7 @@ def tennis_chart_same_as_cards_issues(cards_html: str, chart_html: str) -> list[
                 "Tennis Chart view still shows date-section match cards "
                 "(should be tallies/consensus + Moneyline games, like UFC)"
             )
-    if ML_CHART not in chart_html and "cons-bar" not in chart_html:
+    if not has_consensus_chart(chart_html) and "cons-bar" not in chart_html:
         issues.append("Tennis chart view has no results chart")
     if "Best Performing Model" not in chart_html and "Consensus Based" not in chart_html:
         issues.append("Tennis Chart view missing performance / consensus analytics")
@@ -3072,7 +3085,7 @@ def results_math_issues(
     if is_nfl:
         issues.extend(nfl_missing_efficiency_issues(html))
         issues.extend(nfl_stale_season_perf_issues(html))
-    if "Consensus Based Betting Records" not in html and "PL vs Market" not in html:
+    if not has_consensus_chart(html) and "PL vs Market" not in html:
         return issues
     try:
         from team_results_charts import four_model_chart_mismatches

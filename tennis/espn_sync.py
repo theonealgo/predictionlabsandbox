@@ -67,7 +67,13 @@ def _et_iso(iso: str | None) -> str:
 def _fetch_json(url: str) -> dict[str, Any]:
     req = urllib.request.Request(url, headers=_HDR)
     with urllib.request.urlopen(req, timeout=20, context=_CTX) as resp:
-        return json.loads(resp.read().decode("utf-8", "replace"))
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    try:
+        from daily_slate_store import safe_record
+        safe_record(url, data)
+    except ImportError:
+        pass
+    return data
 
 
 def _scoreboard_urls() -> list[str]:

@@ -12,6 +12,8 @@ at module load.
 from __future__ import annotations
 
 import time as _time
+import json
+import math
 from collections import defaultdict
 from datetime import datetime, timedelta
 
@@ -20,6 +22,147 @@ from sports._sport_base import main, register_shortcut
 SPORT = 'NCAAW'
 PICKS_SLUG = 'ncaaw-picks'
 RESULTS_SLUG = 'ncaaw-results'
+EFFICIENCY_RESULTS_MARKER = '<!-- ncaaw-saved-efficiency-v2 -->'
+
+
+def _number(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def saved_efficiency_fields(row):
+    """Recover a saved forecast, never a postgame model/ensemble substitute."""
+    raw = row['efficiency_lock_card_json']
+    try:
+        snapshot = json.loads(raw or '{}')
+    except (TypeError, ValueError):
+        snapshot = {}
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    probability = _number(snapshot.get('efficiency_prob'))
+    if probability is not None:
+        probability = probability * 100 if 0 <= probability <= 1 else probability
+        if not 0 <= probability <= 100:
+            probability = None
+    spread = None
+    for value in (
+        snapshot.get('efficiency_spread'), snapshot.get('disp_pl_spread'),
+        snapshot.get('our_spread'), row['efficiency_lock_pl_spread'],
+    ):
+        spread = _number(value)
+        if spread is not None:
+            break
+    if probability is None and spread is not None:
+        from sports.team_efficiency_attach import spread_to_home_prob_pct
+        probability = spread_to_home_prob_pct(spread, SPORT)
+    correct = None
+    home, away = _number(row['home_score']), _number(row['away_score'])
+    if probability is not None and home is not None and away is not None and home != away:
+        correct = (probability >= 50) == (home > away)
+    return {
+        'efficiency_prob': probability,
+        'efficiency_pick': ('home' if probability >= 50 else 'away') if probability is not None else None,
+        'efficiency_correct': correct,
+        'efficiency_missing_reason': (
+            None if probability is not None else
+            'No pregame Efficiency forecast was saved for this game.'
+        ),
+    }
+
+
+def _restore_saved_efficiency(daily_results):
+    for bucket in daily_results.values():
+        for game in bucket.get('games') or []:
+            saved = game.get('_ncaaw_saved_efficiency')
+            if saved is not None:
+                game.update(saved)
+
+
+def attach_saved_efficiency(database, daily_results):
+    """Restore recorded pregame Efficiency for already loaded results, read-only."""
+    import sqlite3
+    from pathlib import Path
+
+    games = [game for bucket in daily_results.values() for game in bucket.get('games') or []]
+    ids = list({str(game['game_id']) for game in games if game.get('game_id')})
+    saved = {}
+    read_failed = False
+    if ids:
+        try:
+            conn = sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=8)
+            try:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    'SELECT game_id, lock_card_json, lock_pl_spread FROM predictions '
+                    'WHERE sport=? AND game_id IN (' + ','.join('?' for _ in ids) + ')',
+                    [SPORT, *ids],
+                ).fetchall()
+                saved = {str(row['game_id']): row for row in rows}
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            read_failed = True
+    for game in games:
+        row = saved.get(str(game.get('game_id')))
+        fields = saved_efficiency_fields({
+            'efficiency_lock_card_json': row['lock_card_json'] if row is not None else None,
+            'efficiency_lock_pl_spread': row['lock_pl_spread'] if row is not None else None,
+            'home_score': game.get('home_score'), 'away_score': game.get('away_score'),
+        })
+        if read_failed:
+            fields['efficiency_missing_reason'] = 'Saved pregame Efficiency data could not be read.'
+        game.update(fields)
+
+
+def attach_upcoming_pl_projection(card, sport, predictor_factory, *, now=None):
+    """Fill missing PL fields with its existing score predictor, never XSharp."""
+    from datetime import timezone
+
+    if sport != SPORT or card.get('home_score') is not None or card.get('away_score') is not None:
+        return False
+    try:
+        tipoff = datetime.fromisoformat(str(card.get('event_date')).replace('Z', '+00:00'))
+        if tipoff.tzinfo is None or tipoff <= (now or datetime.now(timezone.utc)):
+            return False
+        snapshot = card.get('stored_lock_card')
+        if not isinstance(snapshot, dict):
+            snapshot = json.loads(card.get('lock_card_json') or '{}')
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+    except (TypeError, ValueError):
+        return False
+    need = {}
+    for kind in ('spread', 'total'):
+        values = (card.get('stored_lock_pl_' + kind), snapshot.get('disp_pl_' + kind),
+                  snapshot.get('our_' + kind), card.get('naive_' + kind))
+        need[kind] = all(_number(value) is None for value in values)
+    if card.get('our_method') == 'college-ratings' or not any(need.values()):
+        return False
+    try:
+        predictor = predictor_factory(SPORT)
+        if predictor is None:
+            return False
+        values = predictor.predict_score(card.get('home_team_id', ''), card.get('away_team_id', ''), SPORT)
+        home, away, spread, total = (_number(value) for value in values)
+        if None in (home, away, spread, total) or min(home, away) < 0 or total <= 0:
+            return False
+    except Exception:
+        return False
+    if tipoff <= (now or datetime.now(timezone.utc)):
+        return False
+    # Internal model spreads are home-minus-away margins; the shared formatter
+    # renders a positive value as "Home -N", not as a sportsbook home handicap.
+    if need['spread']:
+        card['naive_spread'] = card['our_spread'] = round(spread * 2) / 2
+    if need['total']:
+        card['naive_total'] = card['our_total'] = round(total * 2) / 2
+    if all(need.values()):
+        card['naive_home_score'] = card['our_home_pts'] = home
+        card['naive_away_score'] = card['our_away_pts'] = away
+    return True
 
 
 def register_routes(app) -> None:
@@ -50,7 +193,7 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
         )
 
     # ── cache check ──────────────────────────────────────────────
-    cache_key = f'{sport}_daily_results_html_v2'
+    cache_key = f'{sport}_daily_results_html_v3'
     cache_ttl = m._SPORT_RESULTS_TTL_BY_SPORT.get(sport, 240)
 
     if not m._results_date_query_active():
@@ -61,6 +204,7 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
             if (
                 cached_ts is not None
                 and cached_html
+                and EFFICIENCY_RESULTS_MARKER in cached_html
                 and (_time.time() - cached_ts) < cache_ttl
                 and m._results_page_html_usable(cached_html)
             ):
@@ -68,7 +212,11 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
             stale_html, _ = m._stale_page_cache_get(
                 m._SPORT_RESULTS_CACHE, cache_key, cache_ttl,
             )
-            if stale_html and m._results_page_html_usable(stale_html):
+            if (
+                stale_html
+                and EFFICIENCY_RESULTS_MARKER in stale_html
+                and m._results_page_html_usable(stale_html)
+            ):
                 return stale_html
 
     # ── season snapshot ──────────────────────────────────────────
@@ -90,7 +238,9 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
     conn = m.get_db_connection()
     prob_sql = m._predictions_prob_select_sql(conn)
     season_start_dt, season_end_dt = m._results_season_bounds(sport, datetime.now())
-    yesterday_dt = datetime.now() - timedelta(days=1)
+    yesterday_dt = (datetime.now() - timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0,
+    )
     card_start_dt = yesterday_dt - timedelta(days=_CARD_LOOKBACK_DAYS - 1)
     card_end_dt = yesterday_dt
     # Older night via ?date= — pull that calendar day only (plus the recent
@@ -115,7 +265,9 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
     # Cap the SQL pull — do not haul 3000 season rows into memory to grade.
     completed_games = conn.execute(f'''
         SELECT g.*,
-               {prob_sql}
+               {prob_sql},
+               p.lock_card_json AS efficiency_lock_card_json,
+               p.lock_pl_spread AS efficiency_lock_pl_spread
         FROM games g
         LEFT JOIN predictions p ON g.game_id = p.game_id AND +p.sport = ?
         WHERE g.sport = ? AND g.home_score IS NOT NULL
@@ -177,6 +329,9 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
                 'ens_prob':       round(ens_prob  * 100, 1) if ens_prob  is not None else None,
                 'model_data_note': None,
             }
+            saved_efficiency = saved_efficiency_fields(game)
+            game_info.update(saved_efficiency)
+            game_info['_ncaaw_saved_efficiency'] = saved_efficiency
 
             # Generic binary ML grading (no draw_dec for basketball)
             m._soccer_sport._apply_soccer_ml_grading(
@@ -233,11 +388,16 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
         m._cache_market_lines_for_results(sport, daily_results, limit=150)
         m._attach_engine_odds_to_daily_results(sport, daily_results, limit=40)
         _st_stats = m._compute_spread_total_for_daily(sport, daily_results)
+        _restore_saved_efficiency(daily_results)
         overall_stats = m.compute_overall_stats_from_daily(daily_results)
         overall_stats = m._merge_snapshot_efficiency_into_overall(overall_stats, sport)
         m._finalize_daily_result_cards(sport, daily_results)
         season_perf = m._build_season_performance_summary(overall_stats, _st_stats)
         roi_total = m.compute_roi_for_range(daily_results, None, None)
+
+    # Shared display/fallback passes must not replace the pregame Efficiency
+    # probability with a retrospective calculation or another model's value.
+    _restore_saved_efficiency(daily_results)
 
     # ── tallies & ROI ────────────────────────────────────────────
     tally_bundle = m._compute_results_tally_bundle(
@@ -288,6 +448,8 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
         results_stale_notice=results_stale_notice,
         results_snapshot_notice=None,
     )
+
+    rendered += EFFICIENCY_RESULTS_MARKER
 
     # ── cache rendered HTML ──────────────────────────────────────
     if (

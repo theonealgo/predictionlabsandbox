@@ -43,7 +43,13 @@ def _http_json(url: str, *, timeout: float = 25.0) -> Any | None:
             },
         )
         with urlopen(req, timeout=timeout, context=ssl._create_unverified_context()) as resp:
-            return json.loads(_decode(resp.read()))
+            data = json.loads(_decode(resp.read()))
+        try:
+            from daily_slate_store import safe_record
+            safe_record(url, data)
+        except ImportError:
+            pass
+        return data
     except (URLError, HTTPError, TimeoutError, OSError, json.JSONDecodeError) as e:
         print(f"[ufc.fetch] HTTP fail {url[:80]}… {e}", flush=True)
         return None

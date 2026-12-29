@@ -199,6 +199,7 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
         m._grade_efficiency_for_results(sport, daily_results)
         overall_stats = m._merge_snapshot_efficiency_into_overall(overall_stats, sport)
         m._finalize_daily_result_cards(sport, daily_results)
+        m._attach_h2h_projection_to_daily_results(sport, daily_results, n=10)
     else:
         _ov, _un, _gou, _avg, _bench = m._ou_stats(daily_results, sport)
         m._attach_book_odds_to_daily_results(sport, daily_results, api_limit=40)
@@ -208,6 +209,7 @@ def render_sport_results_page(sport: str, *, season_start_dt=None):
         overall_stats = m.compute_overall_stats_from_daily(daily_results)
         overall_stats = m._merge_snapshot_efficiency_into_overall(overall_stats, sport)
         m._finalize_daily_result_cards(sport, daily_results)
+        m._attach_h2h_projection_to_daily_results(sport, daily_results, n=10)
         season_perf = m._build_season_performance_summary(overall_stats, _st_stats)
         roi_total = m.compute_roi_for_range(daily_results, None, None)
 

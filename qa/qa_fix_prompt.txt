@@ -1,151 +1,92 @@
 The automated QA audit for PredictionLab detected the following issues:
-Audit run: 20261124_084102  |  2026-11-24 08:41:02
-Target: http://127.0.0.1:10000
+Audit run: 20261218_122915  |  2026-12-18 12:29:15
+Target: http://127.0.0.1:5133
 
 FAILURES (must fix):
-  - [speed] speed /nfl-results: Won't open — took 6.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results
-  - [speed] speed /ncaaf-results: Won't open — took 8.9s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaaf-results
-  - [speed] speed /soccer-picks?league=fifa.world: /soccer-picks?league=fifa.world took 21.6s (over 5s). Pages must load in 5s.
-    Page: http://127.0.0.1:53289/soccer-picks?league=fifa.world
-  - [speed] speed /mlb-results: Won't open — took 27.7s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/mlb-results
-  - [speed] speed /tennis-results: Won't open — took 5.5s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/tennis-results
-  - [speed] speed /soccer-results: Won't open — took 7.8s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/soccer-results
-  - [speed] speed /cfl-results: Won't open — took 9.1s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/cfl-results
-  - [speed] speed /wnba-results: Won't open — took 16.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/wnba-results
+  - [speed] speed /nfl-results: Won't open — took 11.3s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
+    Page: http://127.0.0.1:5133/nfl-results
+  - [speed] speed /ufc-results: Won't open — took 5.5s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
+    Page: http://127.0.0.1:5133/ufc-results
+  - [speed] speed /ncaaw-results: Won't open — took 10.5s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
+    Page: http://127.0.0.1:5133/ncaaw-results
+  - [speed] speed /wnba-results: Won't open — took 9.3s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
+    Page: http://127.0.0.1:5133/wnba-results
+  - [speed] speed /soccer-results: Won't open — took 9.5s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
+    Page: http://127.0.0.1:5133/soccer-results
   - [content] NBA spread chart table: spread chart does not compare actual score to books / PL lines
     Page: /nba-results?view=chart&market=spread
   - [content] NBA totals chart table: totals chart does not compare actual score to books / PL lines
     Page: /nba-results?view=chart&market=totals
-  - [content] NBA Model Performance W-L %: NBA Flat Unit Season Spread 143-115 does not match Season Performance Spread 146-110
-    Page: /nba-results
-  - [speed] speed /nhl-results?view=chart&market=spread: Won't open — took 5.1s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nhl-results?view=chart&market=spread
   - [content] NHL spread chart table: spread chart does not compare actual score to books / PL lines
     Page: /nhl-results?view=chart&market=spread
   - [content] NHL totals chart table: totals chart does not compare actual score to books / PL lines
     Page: /nhl-results?view=chart&market=totals
-  - [content] NHL PL vs Books partition: NHL PL vs Books agree+disagree is 5 game(s); Last Night has 3; NHL Market favorite last night is 4-1 (5 games); Last Night has 3
-    Page: /nhl-results
-  - [speed] speed /nfl-results?view=chart: Won't open — took 11.0s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results?view=chart
-  - [speed] speed /nfl-results?view=chart&market=spread: Won't open — took 37.0s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results?view=chart&market=spread
-  - [content] NFL spread chart table: spread chart missing Market line column; spread chart does not compare actual score to books / PL lines
-    Page: /nfl-results?view=chart&market=spread
-  - [speed] speed /nfl-results?view=chart&market=totals: Won't open — took 37.0s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results?view=chart&market=totals
-  - [content] NFL totals chart table: totals chart missing Market line column; totals chart does not compare actual score to books / PL lines
-    Page: /nfl-results?view=chart&market=totals
-  - [content] NFL PL vs Books partition: NFL PL vs Books agree+disagree is 1 game(s); Last Night has 11; NFL Market favorite last night is 0-1 (1 games); Last Night has 11
-    Page: /nfl-results
-  - [content] Results math vs cards: nfl-results: Last night windows disagree (2026-11-22, 2026-11-23); Team PL vs Books agree+disagree is 1 game(s); Last Night has 11; Team Market favorite last night is 0-1 (1 games); Last Night has 11
-    Page: /nfl-results
-  - [speed] speed /ncaab-results: Won't open — took 13.9s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaab-results
+  - [speed] speed /ncaab-results: Won't open — took 6.8s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
+    Page: http://127.0.0.1:5133/ncaab-results
   - [content] NCAAB spread chart table: spread chart does not compare actual score to books / PL lines
     Page: /ncaab-results?view=chart&market=spread
   - [content] NCAAB totals chart table: totals chart does not compare actual score to books / PL lines
     Page: /ncaab-results?view=chart&market=totals
-  - [content] Results math vs cards: ncaab-results: Last night windows disagree (2026-11-23, 2026-11-22)
+  - [content] NCAAB PL vs Books partition: NCAAB PL vs Books agree+disagree is 8 game(s) but PL favorite is 7-4 (11 games); NCAAB PL vs Books agree+disagree is 8 game(s); Last Night has 13; NCAAB Market favorite last night is 6-2 (8 games); Last Night has 13
     Page: /ncaab-results
-  - [content] NCAAW PL vs Books partition: NCAAW PL vs Books agree+disagree is 37 game(s) but PL favorite is 3-3 (6 games)
+  - [content] NCAAB results H2H Last 10: H2H Last 10 is blank on all 111 cards. It should be each team's last 3 games.
+    Page: /ncaab-results
+  - [content] Results math vs cards: ncaab-results: Team PL vs Books agree+disagree is 8 game(s) but PL favorite is 7-4 (11 games); Team PL vs Books agree+disagree is 8 game(s); Last Night has 13; Team Market favorite last night is 6-2 (8 games); Last Night has 13
+    Page: /ncaab-results
+  - [content] NCAAW PL vs Books partition: NCAAW PL vs Books agree+disagree is 4 game(s) but PL favorite is 23-8 (31 games); NCAAW PL vs Books agree+disagree is 4 game(s); Last Night has 35; NCAAW Market favorite last night is 4-0 (4 games); Last Night has 35
     Page: /ncaaw-results
-  - [content] Results math vs cards: ncaaw-results: Team PL vs Books agree+disagree is 37 game(s) but PL favorite is 3-3 (6 games)
+  - [content] NCAAW results H2H Last 10: H2H Last 10 is blank on all 114 cards. It should be each team's last 3 games.
     Page: /ncaaw-results
+  - [content] Results math vs cards: ncaaw-results: Team PL vs Books agree+disagree is 4 game(s) but PL favorite is 23-8 (31 games); Team PL vs Books agree+disagree is 4 game(s); Last Night has 35; Team Market favorite last night is 4-0 (4 games); Last Night has 35
+    Page: /ncaaw-results
+  - [content] WNBA book ROI: Last Night / Last 7 has a spread or total record and no Book ROI line.
+    Page: /wnba-results
   - [content] WNBA season games vs 330 slate: WNBA Season Performance tops out at 87 graded games — expected well above the stale July snapshot (~67) toward the 2026 330-game slate
     Page: /wnba-results
-  - [speed] speed /ufc-results: Won't open — took 10.4s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ufc-results
-  - [content] UFC chart API: UFC chart API moneyline Last Night has 0 model(s); UFC chart API moneyline Last 7 has 0 model(s)
-    Page: /ufc/api/picks
-  - [chrome] speed /nfl-results: Won't open — took 11.3s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results
-  - [chrome] open /nfl-results: Won't open — took 11.3s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results
-  - [chrome] speed /mlb-results: Won't open — took 7.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/mlb-results
-  - [chrome] open /mlb-results: Won't open — took 7.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/mlb-results
-  - [chrome] speed /soccer-results: Won't open — took 5.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/soccer-results
-  - [chrome] open /soccer-results: Won't open — took 5.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/soccer-results
-  - [chrome] speed /ncaab-results: Won't open — took 28.5s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaab-results
-  - [chrome] open /ncaab-results: Won't open — took 28.5s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaab-results
-  - [chrome] speed /ncaaf-results: Won't open — took 5.7s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaaf-results
-  - [chrome] open /ncaaf-results: Won't open — took 5.7s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaaf-results
-  - [chrome] speed /ncaaw-results: Won't open — took 7.1s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaaw-results
-  - [chrome] open /ncaaw-results: Won't open — took 7.1s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/ncaaw-results
-  - [chrome] speed /nfl-results?view=chart: Won't open — took 33.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results?view=chart
-  - [chrome] open /nfl-results?view=chart: Won't open — took 33.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results?view=chart
-  - [chrome] DIGEST dead header/footer links: 7 destination(s) do not open: /nfl-results hung, /mlb-results hung, /soccer-results hung, /ncaab-results hung, /ncaaf-results hung, /ncaaw-results hung, /nfl-results?view=chart hung
-  - [chrome] NBA All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for NBA
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] NFL results math: Last night windows disagree (2026-11-22, 2026-11-23); Team PL vs Books agree+disagree is 1 game(s); Last Night has 11; Team Market favorite last night is 0-1 (1 games); Last Night has 11
-    Page: http://127.0.0.1:53289/nfl-results
-  - [chrome] NFL PL vs Books partition: NFL PL vs Books agree+disagree is 1 game(s); Last Night has 11; NFL Market favorite last night is 0-1 (1 games); Last Night has 11
-    Page: http://127.0.0.1:53289/nfl-results?view=chart
-  - [chrome] speed /nfl-results?view=chart&market=spread: Won't open — took 10.6s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/nfl-results?view=chart&market=spread
-  - [chrome] NFL All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for NFL
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] MLB All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for MLB
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] NHL All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for NHL
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] Soccer All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for SOCCER
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] NCAAB All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for NCAAB
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] speed /ncaaf/api/picks: /ncaaf/api/picks took 136.0s (over 5s). Pages must load in 5s.
-    Page: http://127.0.0.1:53289/ncaaf/api/picks
-  - [chrome] speed /all-sports-results: Won't open — took 8.0s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] NCAAF All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for NCAAF
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] NCAAW All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for NCAAW
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] WNBA All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book; All Sports Results has no Moneyline row for WNBA
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] speed /cfl-results: Won't open — took 6.7s (over 5s). A results page that sits on the spinner is a fail, even if HTTP 200 arrives later.
-    Page: http://127.0.0.1:53289/cfl-results
-  - [chrome] CFL All Sports Results: All Sports Results missing the Moneyline table; All Sports Results missing Spread vs book; All Sports Results missing Over / Under vs book
-    Page: http://127.0.0.1:53289/all-sports-results
-  - [chrome] UFC results chart view: Chart view is missing Consensus Based Betting Records
-    Page: http://127.0.0.1:53289/ufc-results?view=chart
-  - [chrome] UFC chart API: UFC chart API moneyline Last Night has 0 model(s); UFC chart API moneyline Last 7 has 0 model(s)
-    Page: http://127.0.0.1:53289/ufc/api/picks
-  - [chrome] DIGEST slow pages: 11 page(s) slower than 5s: /nfl-results 11.3s, /mlb-results 7.6s, /soccer-results 5.6s, /ncaab-results 28.5s, /ncaaf-results 5.7s, /ncaaw-results 7.1s, /nfl-results?view=chart 33.6s, /nfl-results?view=chart&market=spread 10.6s, /ncaaf/api/picks 136.0s, /all-sports-results 8.0s, /cfl-results 6.7s
+  - [content] Model Performance ROI: Model Performance shows a record and no ROI.
+    Page: /performance
+  - [navigation] Duplicate across menu sections: /dogs: /dogs appears in multiple menu sections (props, results) — a page should live in one section
+  - [values] NBA record math: 12 board record(s) do not match the W-L
+    Detail: 33.8% vs 10-13 (43.5%); 29.2% vs 22-29 (43.1%); 100.0% vs 1-3 (25.0%); 9.5% vs 4-5 (44.4%); 55.8% vs 19-10 (65.5%); 2.5% vs 26-16 (61.9%); 13.5% vs 18-11 (62.1%); 5.4% vs 23-19 (54.8%)
+    Page: /nba-results
+  - [values] NBA consensus window: largest past-30 record covers 77 games; the database has 189 finals in 30 days
+    Page: /nba-results
+  - [values] MLB consensus window: 6/6 unanimous past 30 is 0-0
+    Page: /mlb-results
+  - [values] NCAAB last night: Page says 2026-12-17 (13 games). Database has 18 finals on 2026-12-17.; Page Last Night counts 13 games on 2026-12-17; ESPN completed 36 that night
+    Page: /ncaab-results
+  - [values] NCAAB consensus window: largest past-30 record covers 299 games; the database has 1468 finals in 30 days; ESPN has 2936 completed NCAAB games in 30 days; the largest past-30 consensus record covers only 299
+    Page: /ncaab-results
+  - [values] NCAAW consensus window: largest past-30 record covers 164 games; the database has 1398 finals in 30 days; ESPN has 2796 completed NCAAW games in 30 days; the largest past-30 consensus record covers only 164
+    Page: /ncaaw-results
+  - [values] WNBA consensus window: 4/4 unanimous past 30 is 0-0; Unanimous past 30 is 0-0
+    Page: /wnba-results
+  - [values] CFL consensus window: 6/6 unanimous past 30 is 0-0
+    Page: /cfl-results
+  - [values] CFL missing values: 14 blank model value(s) on 6 cards
+    Page: /cfl-results
+  - [values] SOCCER consensus window: Unanimous past 30 is 0-0
+    Page: /soccer-results
+  - [chrome] open /betting-volume: Won't open — HTTP 403
+    Page: http://127.0.0.1:5133/betting-volume
+  - [chrome] DIGEST dead header/footer links: 1 destination(s) do not open: /betting-volume 403
+  - [chrome] NCAAF chart-view results math: PL = Market: last night has a record but Past 7 days is empty (last night must count in Past 7); PL = XSharp: last night has a record but Past 7 days is empty (last night must count in Past 7); Market = XSharp: last night has a record but Past 7 days is empty (last night must count in Past 7); All 3 agree: last night has a record but Past 7 days is empty (last night must count in Past 7); All 3 disagree: last night has a record but Past 7 days is empty (last night must count in Past 7); 2/3 — PL + Market: last night has a record but Past 7 days is empty (last night must count in Past 7); 2/3 — PL + XSharp: last night has a record but Past 7 days is empty (last night must count in Past 7); 2/3 — Market + XSharp: last night has a record but Past 7 days is empty (last night must count in Past 7); 1/3 — PL only: last night has a record but Past 7 days is empty (last night must count in Past 7); 1/3 — Market only: last night has a record but Past 7 days is empty (last night must count in Past 7); 1/3 — XSharp only: last night has a record but Past 7 days is empty (last night must count in Past 7); Prediction Lab: last night has a record but Past 7 days is empty (last night must count in Past 7); XSharp: last night has a record but Past 7 days is empty (last night must count in Past 7); PL and Market agree: last night has a record but Past 7 days is empty (last night must count in Past 7); PL vs Market disagree: last night has a record but Past 7 days is empty (last night must count in Past 7); XSharp and Market agree: last night has a record but Past 7 days is empty (last night must count in Past 7); XSharp vs Market disagree: last night has a record but Past 7 days is empty (last night must count in Past 7); Prediction Lab: last night has a record but Past 7 days is empty (last night must count in Past 7); XSharp: last night has a record but Past 7 days is empty (last night must count in Past 7)
+    Page: http://127.0.0.1:5133/ncaaf-results?view=chart
+  - [ship] Blog layout: Blog page should show Sports News and Game Previews side by side, with no Trending embed
+    Page: /blog
   - [ship] SOCCER bottom share image: Picks page has cards but no /share/predictions image or /share.jpg
     Page: /soccer-picks
-  - [ship] TENNIS bottom share image: Picks page has cards but no /share/predictions image or /share.jpg
-    Page: /tennis-picks
-  - [ship] MLB bottom share image: Picks page has cards but no /share/predictions image or /share.jpg
-    Page: /mlb-picks
   - [ship] UFC bottom share image: Picks page has cards but no /share/predictions image or /share.jpg
     Page: /ufc-picks
-  - [ship] UFC results chart view: Cards|Chart view is missing Consensus Based Betting Records
-    Page: /ufc-results?view=chart
+  - [ship] MLB bottom share image: Picks page has cards but no /share/predictions image or /share.jpg
+    Page: /mlb-picks
+  - [ship] TENNIS bottom share image: Picks page has cards but no /share/predictions image or /share.jpg
+    Page: /tennis-picks
   - [ship] NFL H2H Last 10: Picks cards are missing H2H Last 10 values (label only, all —, or all 0)
     Page: /nfl-picks
   - [ship] MLB H2H Last 10: Picks cards are missing H2H Last 10 values (label only, all —, or all 0)
     Page: /mlb-picks
-  - [ship] MLB picks today: Pick cards exist but none for today (2026-11-24) — stale slate / missing today's games
+  - [ship] MLB picks today: Pick cards exist but none for today (2026-12-18) — stale slate / missing today's games
     Page: /mlb-picks
   - [ship] NCAAF H2H Last 10: Picks cards are missing H2H Last 10 values (label only, all —, or all 0)
     Page: /ncaaf-picks
@@ -153,22 +94,146 @@ FAILURES (must fix):
     Page: /wnba-picks
   - [ship] CFL H2H Last 10: Picks cards are missing H2H Last 10 values (label only, all —, or all 0)
     Page: /cfl-picks
-  - [ship] DIGEST missing results charts: UFC
   - [ship] DIGEST missing bottom share image: MLB, SOCCER, TENNIS, UFC
   - [ship] DIGEST missing card values: CFL, MLB, NCAAF, NFL, WNBA
-  - [espn_slate] Golf today vs ESPN: ESPN golf event not on the page: The RSM Classic
-    Page: http://127.0.0.1:53289/golf-picks
-  - [ux_perf] Speed: cards API: 13.21s (budget 3s, 115027 bytes)
-    Page: http://127.0.0.1:53289/api/web/sports/nba-picks/cards
+  - [soccer] soccer results league picker: League dropdown is missing
+    Page: http://127.0.0.1:5133/soccer-results?region=all
+  - [soccer] soccer results 2 cards per row: Pick/results cards are not 2 per row (missing games-grid 2-column CSS)
+    Page: http://127.0.0.1:5133/soccer-results?region=all
+  - [soccer] soccer charts visible (not in hidden date-section): Books/PL/XSharp and Totals charts are inside a date-section the week nav hides
+    Page: http://127.0.0.1:5133/soccer-results?region=all
+  - [soccer] soccer results out of season: FIFA World Cup results has no cards and does not say out of season
+    Page: http://127.0.0.1:5133/soccer-results?league=fifa-world-cup
+  - [soccer] soccer results load: Load results URL did not return a league picker page
+    Page: http://127.0.0.1:5133/soccer/results?league=english-premier-league
+  - [espn_slate] MLB today vs ESPN: Cannot verify today's cards: cards API returned 202
+    Page: http://127.0.0.1:5133/mlb-picks
+  - [espn_slate] CFL today vs ESPN: Cannot verify today's cards: cards API returned 202
+    Page: http://127.0.0.1:5133/cfl-picks
+  - [schema] SQL references unknown column: 3 column reference(s) not in the DB schema — these crash queries with 'no such column'
+    Detail: p.actual_away_score, p.actual_home_score, p.predicted_winner
+  - [props] Props load: NHL: get_league_data returned 0 props
+  - [props] Props load: MLB: get_league_data returned 0 props
+  - [props] Props load: NFL: get_league_data returned 0 props
+  - [props] Props load: NCAAB: get_league_data returned 0 props
+  - [props] Props load: NCAAW: get_league_data returned 0 props
+  - [props] Props load: TENNIS: get_league_data failed: 'TENNIS'
+  - [props] Props load: GOLF: get_league_data failed: 'GOLF'
+  - [owner_misses] footer gap: Short pages, including Account, show white under the footer. The page background is at least a full screen tall and the footer is not pinned to the bottom.
+    Page: /account
+  - [owner_misses] NBA card face: NBA has 30 card(s) on the old face. Team sports use the shared pick face.
+    Page: /nba-picks
+  - [owner_misses] NHL card face: NHL has 31 card(s) on the old face. Team sports use the shared pick face.
+    Page: /nhl-picks
+  - [owner_misses] NFL card face: NFL has 19 card(s) on the old face. Team sports use the shared pick face.
+    Page: /nfl-picks
+  - [owner_misses] NCAAB card face: NCAAB has 40 card(s) on the old face. Team sports use the shared pick face.
+    Page: /ncaab-picks
+  - [owner_misses] NCAAW card face: NCAAW has 40 card(s) on the old face. Team sports use the shared pick face.
+    Page: /ncaaw-picks
+  - [owner_misses] NCAAW team names: NCAAW cards are missing the school and team name. Willamette Bearcats is the short name. The card should show the school and the team name.
+    Page: /ncaaw-picks
+  - [owner_misses] NCAAF card face: NCAAF has 14 card(s) on the old face. Team sports use the shared pick face.
+    Page: /ncaaf-picks
+  - [owner_misses] NCAAF team names: NCAAF cards are missing the school and team name. Middle Tennessee Blue Raiders is the short name. The card should show the school and the team name. | Western Michigan Broncos is the short name. The card should show the school and the team name.
+    Page: /ncaaf-picks
+  - [owner_misses] WNBA card face: WNBA has 5 card(s) on the old face. Team sports use the shared pick face.
+    Page: /wnba-picks
+  - [owner_misses] SOCCER card face: SOCCER has 40 card(s) on the old face. Team sports use the shared pick face.
+    Page: /soccer-picks
+  - [owner_misses] NBA results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /nba-results
+  - [owner_misses] NBA results board: Season has 2 record(s) and no ROI next to them.
+    Page: /nba-results
+  - [owner_misses] NHL results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /nhl-results
+  - [owner_misses] NHL results board: Season has 1 record(s) and no ROI next to them.
+    Page: /nhl-results
+  - [owner_misses] NFL results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /nfl-results
+  - [owner_misses] NFL results board: Season has 2 record(s) and no ROI next to them.
+    Page: /nfl-results
+  - [owner_misses] MLB results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /mlb-results
+  - [owner_misses] NCAAB results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /ncaab-results
+  - [owner_misses] NCAAB results board: Season has 2 record(s) and no ROI next to them.
+    Page: /ncaab-results
+  - [owner_misses] NCAAW results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /ncaaw-results
+  - [owner_misses] NCAAW results board: Season has 2 record(s) and no ROI next to them.
+    Page: /ncaaw-results
+  - [owner_misses] NCAAF results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /ncaaf-results
+  - [owner_misses] NCAAF results board: Season has 2 record(s) and no ROI next to them.
+    Page: /ncaaf-results
+  - [owner_misses] WNBA results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /wnba-results
+  - [owner_misses] WNBA results board: Season has 2 record(s) and no ROI next to them.
+    Page: /wnba-results
+  - [owner_misses] CFL results board: Last 7 is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /cfl-results
+  - [owner_misses] CFL results board: Season has 2 record(s) and no ROI next to them.
+    Page: /cfl-results
+  - [owner_misses] SOCCER results board: Last Night is missing Prediction Lab spread, XSharp spread, Prediction Lab total, XSharp total.
+    Page: /soccer-results
+  - [owner_misses] SOCCER results board: Last Night has 6 record(s) and no ROI next to them.
+    Page: /soccer-results
 
 WARNINGS (should investigate):
   - [routes] Player Props (needs login): Expected [302], got 200
     Page: /player-props
-  - [routes] Picks CSV (needs login): Expected [302], got 200
+  - [routes] Picks CSV (needs login): Expected [302], got 403
     Page: /picks/export.csv
-  - [routes] Audit CSV (needs login): Expected [302], got 200
+  - [routes] Audit CSV (needs login): Expected [302], got 403
     Page: /performance/audit.csv
-  - [content] Stale content: 'TODO': Found on 1 page(s): /ncaaw-results
+  - [cards] Card fields: NBA: Missing expected CSS classes: ['league-badge', 'team-name']
+    Page: /nba-picks
+  - [cards] Card fields: NHL: Missing expected CSS classes: ['league-badge', 'team-name']
+    Page: /nhl-picks
+  - [cards] Card fields: MLB: Missing expected CSS classes: ['league-badge', 'team-name']
+    Page: /mlb-picks
+  - [cards] Card fields: WNBA: Missing expected CSS classes: ['league-badge', 'team-name']
+    Page: /wnba-picks
+  - [cards] Card fields: SOCCER: Missing expected CSS classes: ['league-badge', 'team-name']
+    Page: /soccer-picks
+  - [models] Performance page: Grinder2: Model NOT found on performance page
+  - [models] Performance page: Takedown: Model NOT found on performance page
+  - [models] Performance page: XSharp: Model NOT found on performance page
+  - [models] Performance page: Consensus: Model NOT found on performance page
+  - [csv] Picks export CSV: Unexpected HTTP 403
+    Page: /picks/export.csv
+  - [csv] Performance audit CSV: Unexpected HTTP 403
+    Page: /performance/audit.csv
+  - [seo] SEO: /: 1 SEO issue(s)
+    Detail: no <h1>
+    Page: /
+  - [seo] SEO: /nba-picks: 2 SEO issue(s)
+    Detail: meta description too short (5 chars); no <h1>
+    Page: /nba-picks
+  - [seo] SEO: /nhl-picks: 2 SEO issue(s)
+    Detail: meta description too short (5 chars); no <h1>
+    Page: /nhl-picks
+  - [seo] SEO: /mlb-picks: 2 SEO issue(s)
+    Detail: meta description too short (5 chars); no <h1>
+    Page: /mlb-picks
+  - [seo] SEO: /soccer-picks: 2 SEO issue(s)
+    Detail: meta description too short (5 chars); no <h1>
+    Page: /soccer-picks
+  - [seo] SEO: /wnba-picks: 2 SEO issue(s)
+    Detail: meta description too short (5 chars); no <h1>
+    Page: /wnba-picks
+  - [seo] SEO: /all-sports-results: 1 SEO issue(s)
+    Detail: missing og:title
+    Page: /all-sports-results
+  - [props] NBA diagnostics: feature collapse: Only 0 feature(s) carry signal (none) — feature importance is degenerate
+  - [pagespeed] pagespeed api key: PageSpeed skipped — no API key. Set PAGESPEED_API_KEY or qa/.pagespeed_api_key (see qa/.pagespeed_api_key.example).
+  - [ux_perf] Memory + mobile layout: Playwright unavailable — install with: pip install playwright && playwright install chromium (No module named 'playwright')
+    Page: http://127.0.0.1:5133
+  - [owner_misses] MLB cards: No saved MLB cards to check.
+    Page: /api/web/sports/mlb-picks/cards
+  - [owner_misses] CFL cards: No saved CFL cards to check.
+    Page: /api/web/sports/cfl-picks/cards
 
 ============================================================
 REQUIREMENTS FOR CLAUDE:

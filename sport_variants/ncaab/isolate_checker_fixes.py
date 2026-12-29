@@ -811,7 +811,7 @@ def ensure_xsharp_totals(html: str) -> str:
 
 _FALLBACK_CONSENSUS = """
 <div class="pl-consensus-records" id="pl-consensus-records">
-<h2>Consensus Based Betting Records</h2>
+<h2>Consensus Based Records</h2>
 <p class="sub">Model agreement on this results slate.</p>
 <table>
 <thead><tr><th>Signal</th><th>Last night</th><th>Past 7 days</th><th>Past 30 days</th></tr></thead>
@@ -1394,7 +1394,7 @@ def render_shared_chart(
     if sport_l not in {"tennis", "ufc", "golf"}:
         html = ensure_market_tabs(html)
         html = ensure_xsharp_totals(html)
-    if "Consensus Based Betting Records" not in (html or ""):
+    if "Consensus Based Records" not in (html or "") and "Consensus Based Betting Records" not in (html or ""):
         html = _force_consensus(html, sport_u, cards_html)
     html = ensure_consensus_headings(html)
     if sport_l not in {"tennis", "ufc", "golf"} and market_l in ("spread", "totals"):
@@ -1462,7 +1462,7 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
                 pass
     except Exception:
         pass
-    if "Consensus Based Betting Records" not in html:
+    if ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         html = _force_consensus(html, sport_u, html)
     html = ensure_consensus_headings(html)
     html = ensure_xsharp_totals(html)
@@ -2218,6 +2218,19 @@ def repair_response_html(html: str, sport: str, view: str = "", path: str = "") 
         and "Last Night" in html
         and html.count("game-card") >= 3
     ):
+        if (
+            ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html)
+            or 'id="pl-books-pl-records"' not in html
+            or 'id="pl-totals-records"' not in html
+        ):
+            try:
+                from mlb_consensus_hub import inject_consensus_records_html
+
+                html = inject_consensus_records_html(
+                    html, sport=sport_u.lower(), chart_view=False,
+                ) or html
+            except Exception:
+                pass
         if _REPAIRED_MARK not in (html or ""):
             html = (html or "") + _REPAIRED_MARK
         try:

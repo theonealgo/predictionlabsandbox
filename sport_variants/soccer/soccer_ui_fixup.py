@@ -1376,7 +1376,7 @@ def soccer_league_dropdown_html(
 .soccer-league-load:disabled{{opacity:0.7;cursor:wait;}}
 .soccer-showing-scope{{flex:1 1 100%;margin:2px 0 0;padding:0;font-size:0.92rem;
   font-weight:650;color:#0f172a;letter-spacing:0.01em;}}
-.league-slider{{display:none!important;}}
+.league-slider{{display:flex!important;}}
 </style>
 <script id="soccer-league-dropdown-js">
 (function(){{
@@ -1931,59 +1931,15 @@ def _insert_info_after_label(html: str, label_html: str, tip: str) -> str:
 
 
 def _upgrade_soccer_model_taxonomy_tips(html: str) -> str:
-    """Honest Independent / Market-aware / Strategy tips on pick-confidence names."""
-    if not html or "pc-name" not in html:
-        return html
-    pairs = (
-        ("Grinder2", _TIP_MODEL_G2),
-        ("Takedown", _TIP_MODEL_TD),
-        ("Edge", _TIP_MODEL_EDGE),
-        ("XSharp", _TIP_MODEL_XS),
-        ("Sharp Consensus", _TIP_MODEL_SHARP),
-        ("Efficiency", _TIP_EFFICIENCY),
-    )
-    for name, tip in pairs:
-        html = _insert_info_after_label(
-            html, f'<div class="pc-name">{name}</div>', tip
-        )
-        # Tolerate whitespace variants from templates.
-        html = re.sub(
-            rf'(<div class="pc-name">\s*{re.escape(name)}\s*</div>)(?!\s*(?:<span[^>]*data-winpct-info|<button[^>]*pl-info-btn))',
-            lambda m, t=tip: m.group(1) + " " + _info_btn(t),
-            html,
-            count=0,
-            flags=re.I,
-        )
-    return html
+    """Model methodology is private; remove previously cached explanations."""
+    from model_disclosure_privacy import strip_model_disclosures
+    return strip_model_disclosures(html)
 
 
 def inject_soccer_model_taxonomy_legend(html: str) -> str:
-    """One compact legend above the first Pick Confidence block (picks + results)."""
-    if not html or _MODEL_TAXONOMY_MARK in html:
-        return html
-    if "pick-conf-title" not in html and "pick-conf-grid" not in html:
-        return html
-    legend = (
-        f'<div class="pl-soccer-model-taxonomy" {_MODEL_TAXONOMY_MARK} '
-        f'style="font-size:0.78rem;color:#475569;margin:0 0 10px;'
-        f'line-height:1.35;max-width:52rem">'
-        f"{html_lib.escape(_MODEL_TAXONOMY_LEGEND)}"
-        f"</div>"
-    )
-    # Prefer first pick-conf-title; else first pick-conf-grid.
-    if "pick-conf-title" in html:
-        return html.replace(
-            '<div class="pick-conf-title">Pick Confidence</div>',
-            legend + '<div class="pick-conf-title">Pick Confidence</div>',
-            1,
-        )
-    return re.sub(
-        r'(<div\b[^>]*\bclass="[^"]*\bpick-conf-grid\b[^"]*"[^>]*>)',
-        legend + r"\1",
-        html,
-        count=1,
-        flags=re.I,
-    )
+    """Model methodology is private; remove previously cached explanations."""
+    from model_disclosure_privacy import strip_model_disclosures
+    return strip_model_disclosures(html)
 
 
 def upgrade_soccer_picks_info_icons(html: str) -> str:
@@ -1992,15 +1948,9 @@ def upgrade_soccer_picks_info_icons(html: str) -> str:
         return html
     html = inject_soccer_model_taxonomy_legend(html)
     html = _insert_info_after_label(
-        html, '<div class="pick-conf-title">Pick Confidence</div>', _TIP_PICK_CONF
-    )
-    html = _insert_info_after_label(
         html, '<div class="line-chip-label">Edge</div>', _TIP_EDGE
     )
     html = _upgrade_soccer_model_taxonomy_tips(html)
-    html = _insert_info_after_label(
-        html, '<div class="pc-name">Efficiency</div>', _TIP_EFFICIENCY
-    )
     html = _insert_info_after_plxg_value(html)
     html = _insert_info_after_label(
         html, '<div class="line-chip-label">Books spread</div>', _TIP_SPREAD_LINE

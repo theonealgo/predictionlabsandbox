@@ -14,6 +14,16 @@ function sportKey(slug) {
   return slug.replace(/-picks$/, '').toUpperCase();
 }
 
+// NFL plays Thursday, Sunday, and Monday. The slate has to reach that Monday.
+// Other sports stay on today until the visitor asks for more days.
+function nflWeekSpan(todayIso) {
+  const [year, month, day] = todayIso.split('-').map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  if (weekday === 0) return 1;
+  if (weekday === 1) return 0;
+  return 8 - weekday;
+}
+
 function logosInCard(html) {
   return [...html.matchAll(/src="([^"]*\/teamlogos\/[^"]*)"/g)].map((m) => m[1]);
 }
@@ -118,7 +128,7 @@ export default function SportPage({ slug }) {
   const college = collegeGroups[sport] || null;
   const [todayIso, setTodayIso] = useState(() => todayET());
   const [tab, setTab] = useState(nav.tabs[0]);
-  const [extraDays, setExtraDays] = useState(0);
+  const [extraDays, setExtraDays] = useState(() => (sport === 'NFL' ? nflWeekSpan(todayET()) : 0));
   const [filter, setFilter] = useState(() => {
     const league = new URLSearchParams(window.location.search).get('league');
     if (league && sport === 'TENNIS') return league;
@@ -140,7 +150,7 @@ export default function SportPage({ slug }) {
   // (mixed all-leagues paging left EPL empty until several "Load more" clicks).
   const cardsLeague = sport === 'SOCCER' && filter && filter !== 'All' ? filter : null;
   const { payload, error, loadingMore, loadMore, ready: cardsReady } = useCardPages(
-    slug, !isGolf, extraDays, cardsLeague,
+    slug, !isGolf, extraDays, cardsLeague, sport === 'NFL' ? 40 : undefined,
   );
   const cards = payload?.cards || [];
   // Phones show one column at a time; this switch flips between the games and the results.
@@ -182,7 +192,7 @@ export default function SportPage({ slug }) {
   // Opened from a live box: show every day so the game is on the page, then scroll to it.
   useEffect(() => {
     if (!target) return;
-    setExtraDays(2);
+    setExtraDays(sport === 'NFL' ? 6 : 2);
     const timer = setTimeout(() => {
       document.querySelector('.pl-card-row.is-target')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 50);
@@ -420,7 +430,11 @@ export default function SportPage({ slug }) {
               </section>
             ))}
             {extraDays === 0 && (
-              <button type="button" className="pl-show-more" onClick={() => setExtraDays(2)}>
+              <button
+                type="button"
+                className="pl-show-more"
+                onClick={() => setExtraDays(sport === 'NFL' ? 6 : 2)}
+              >
                 Show the next two days
               </button>
             )}

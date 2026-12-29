@@ -341,9 +341,13 @@ body.sport-mlb .pl-center .games-grid {
 }
 .pl-pick-v2 .pl-v2-draw-dot.is-pick {
   border-style: solid;
-  border-color: #16a34a;
-  background: #f0fdf4;
-  color: #166534;
+  border-color: #1d4ed8;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.pl-v2-draw-note,
+.pl-v2-draw-dot.is-pick {
+  color: #1d4ed8;
 }
 
 .pl-pick-v2 .pl-v2-split {

@@ -17,7 +17,9 @@ _TTL = 180.0
 # After a worker HUP the in-memory cache is empty; rebuilding NCAAB recent tallies
 # can take 30–50s and starves search + first paint. Keep a disk copy.
 _DISK_TTL = 6 * 3600.0
-_DISK_DIR = Path(os.environ.get("PL_CACHE_DIR") or os.environ.get("CACHE_DIR") or "/data/.cache") / "picks_recent"
+_DISK_DIR = Path(os.environ.get("PL_CACHE_DIR") or os.environ.get("CACHE_DIR") or (
+    "/data/.cache" if Path("/data").is_dir() else str(Path(__file__).resolve().parent / ".cache")
+)) / "picks_recent"
 
 _MODELS = (
     ("glicko2", "Grinder2"),
@@ -191,7 +193,7 @@ def _fill_efficiency_and_grades(sport: str, daily: dict) -> None:
         for g in bucket.get("games") or []:
             if not isinstance(g, dict):
                 continue
-            if g.get("efficiency_prob") is None and spread_to_home_prob_pct:
+            if sport_u != "NCAAW" and g.get("efficiency_prob") is None and spread_to_home_prob_pct:
                 sp = g.get("efficiency_spread") or g.get("our_spread")
                 if sp is None and g.get("ens_prob") is not None and home_prob_pct_to_spread:
                     try:
@@ -277,6 +279,9 @@ def _build_block(sport: str) -> tuple[str, str]:
             )
         except Exception:
             pass
+    if sport_u == "NCAAW":
+        from sports.NCAAW import attach_saved_efficiency
+        attach_saved_efficiency(N.DATABASE, daily)
     ln = N.compute_daily_model_tally(daily, yest.strftime("%Y-%m-%d"), sport=sport_u)
     if not ln:
         dated = []
@@ -319,6 +324,18 @@ def _build_block(sport: str) -> tuple[str, str]:
         if sport_u == "NFL" and widen_spread:
             st = _nfl_full_window_spread(st)
         ml_pairs = [(label, _rec(tally, key)) for key, label in _MODELS]
+        if sport_u == "NCAAW" and not ((tally or {}).get("efficiency") or {}).get("total"):
+            reason = "No saved pregame Efficiency forecast is available for these games."
+            if any(
+                game.get("efficiency_missing_reason") == "Saved pregame Efficiency data could not be read."
+                for bucket in daily.values() for game in bucket.get("games") or []
+            ):
+                reason = "Saved pregame Efficiency data could not be read."
+            ml_pairs = [
+                (label, f"N/A — {reason}")
+                if label == "Efficiency" else (label, value)
+                for label, value in ml_pairs
+            ]
         sp_pairs = [
             (label, _st_rec(st, wk, nk, pk))
             for wk, nk, pk, label in _SPREAD_ROWS
@@ -364,6 +381,9 @@ def _build_block(sport: str) -> tuple[str, str]:
         "</section>"
     )
     chart = _totals_chart_html(chart_stats) if sport_u == "NFL" else ""
+    if sport_u == "NCAAW":
+        from sports.NCAAW import EFFICIENCY_RESULTS_MARKER
+        block += EFFICIENCY_RESULTS_MARKER
     return block, chart
 
 
@@ -380,6 +400,10 @@ def _load_disk(sport_u: str) -> tuple[str, str] | None:
         block, chart = raw.get("block") or "", raw.get("chart") or ""
         if not block:
             return None
+        if sport_u == "NCAAW":
+            from sports.NCAAW import EFFICIENCY_RESULTS_MARKER
+            if EFFICIENCY_RESULTS_MARKER not in block:
+                return None
         return block, chart
     except (OSError, ValueError, TypeError):
         return None
@@ -402,6 +426,10 @@ def _save_disk(sport_u: str, block: str, chart: str) -> None:
 def _cached_recent(sport_u: str) -> tuple[str, str] | None:
     now = time.time()
     hit = _CACHE.get(sport_u)
+    if sport_u == "NCAAW" and hit:
+        from sports.NCAAW import EFFICIENCY_RESULTS_MARKER
+        if EFFICIENCY_RESULTS_MARKER not in hit[1]:
+            hit = None
     if hit and now - hit[0] < _TTL and len(hit) >= 3:
         return hit[1], hit[2]
     disk = _load_disk(sport_u)

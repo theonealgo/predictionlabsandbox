@@ -5,6 +5,9 @@ Prefer `bash render_start.sh` on Render so /data DB seeding and 8 threads apply.
 """
 import os
 import sys
+from runtime_env import load_environment
+
+load_environment()
 
 # macOS + gunicorn: ObjC can initialize on a background thread before fork(); the
 # child then SIGKILLs itself (prepush gate mis-labels that as OOM). Linux/Render
@@ -12,15 +15,7 @@ import sys
 if sys.platform == "darwin":
     os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
 
-# Local only: the project folder (it holds .pushgit) serves just the 5122 site via
-# ./run_local.sh. Test servers run from a copy (qa/test_copy.py) and never take 5122.
-# Do not apply this on Render. A checkout that contains .pushgit would exit
-# before binding $PORT and every request would 502.
 _on_render = bool(os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID") or os.path.isdir("/data"))
-if not _on_render and os.path.isdir(os.path.join(os.path.realpath(os.getcwd()), ".pushgit")):
-    raise SystemExit("gunicorn refused: start test servers from a copy (qa/test_copy.py), not the project folder")
-if os.environ.get("PORT") == "5122":
-    raise SystemExit("gunicorn refused: port 5122 is the local site (./run_local.sh)")
 
 # Render plan: 2 CPU / 5 GB (was 1 CPU / 2 GB). Host still shows every core.
 # numpy / OpenBLAS / OpenMP start one thread (and buffer) per visible core, and
@@ -44,7 +39,10 @@ except Exception:
 try:
     import time as _time_boot
     from pathlib import Path as _Path_boot
-    _boot_stamp = _Path_boot(os.environ.get("PL_BOOT_STAMP", "/data/.cache/gunicorn_boot_at"))
+    _default_boot_stamp = "/data/.cache/gunicorn_boot_at" if _on_render else str(
+        _Path_boot(__file__).resolve().parent / ".cache" / "gunicorn_boot_at"
+    )
+    _boot_stamp = _Path_boot(os.environ.get("PL_BOOT_STAMP", _default_boot_stamp))
     _boot_stamp.parent.mkdir(parents=True, exist_ok=True)
     _boot_stamp.write_text(str(_time_boot.time()))
 except Exception:

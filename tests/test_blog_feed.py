@@ -113,6 +113,17 @@ def test_api_invalid_query_and_source_failure_are_not_successful_empty_feeds():
         assert client.get("/api/web/blog").status_code == 503
 
 
+def test_preview_load_more_uses_the_same_valid_public_section_as_the_feed():
+    application = app()
+    rows = [post(n, article_url=f"/blog/nba/game-{n}-preview") for n in range(4)]
+    with patch.dict("sys.modules", {"NHL77FINAL": SimpleNamespace(_blog_template_posts=lambda: rows)}):
+        response = application.test_client().get("/api/web/blog?section=previews&offset=2&limit=2")
+    assert response.status_code == 200
+    assert response.json["previews"]["total"] == 4
+    assert len(response.json["previews"]["items"]) == 2
+    assert response.json["previews"]["nextOffset"] is None
+
+
 def test_shell_bootstrap_retains_seo_links_tags_and_classic_article_paths():
     payload = feed([post(title="News </script> safe", kind="sports_news"), post(2)])
     def wrapped(environ, start_response):

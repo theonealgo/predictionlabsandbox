@@ -912,7 +912,7 @@ def ensure_xsharp_totals(html: str) -> str:
 
 _FALLBACK_CONSENSUS = """
 <div class="pl-consensus-records" id="pl-consensus-records">
-<h2>Consensus Based Betting Records</h2>
+<h2>Consensus Based Records</h2>
 <p class="sub">Model agreement on this results slate.</p>
 <table>
 <thead><tr><th>Signal</th><th>Last night</th><th>Past 7 days</th><th>Past 30 days</th></tr></thead>
@@ -941,6 +941,11 @@ _FALLBACK_CONSENSUS = """
 
 def ensure_consensus_headings(html: str) -> str:
     if not html:
+        return html
+    from results_roi import remove_duplicate_consensus_fallbacks
+    html = remove_duplicate_consensus_fallbacks(html)
+    if (re.search(r'\bid=["\']pl-consensus-records["\']', html)
+            and re.search(r'\bid=["\']pl-books-pl-records["\']', html)):
         return html
     if "Consensus Based Betting Records" in html and "PL vs Sportsbook" in html:
         if "cons-bar" not in html:
@@ -3633,7 +3638,7 @@ def repair_results_html(html: str, sport: str, view: str = "") -> str:
                 pass
     except Exception:
         pass
-    if "Consensus Based Betting Records" not in html:
+    if ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html):
         html = _force_consensus(html, sport_u, html)
     html = ensure_consensus_headings(html)
     html = ensure_xsharp_totals(html)
@@ -4493,6 +4498,21 @@ def repair_response_html(html: str, sport: str, view: str = "", path: str = "") 
     ):
         # Speed skip for full template repair. Do not walk last-3 H2H here —
         # that sqlite pass blocked the only worker (homepage + NHL hung).
+        # The skip was also dropping the consensus, PL vs Market, and totals
+        # charts. Add those when the saved page does not already have them.
+        if (
+            ("Consensus Based Records" not in html and "Consensus Based Betting Records" not in html)
+            or 'id="pl-books-pl-records"' not in html
+            or 'id="pl-totals-records"' not in html
+        ):
+            try:
+                from mlb_consensus_hub import inject_consensus_records_html
+
+                html = inject_consensus_records_html(
+                    html, sport=sport_u.lower(), chart_view=False,
+                ) or html
+            except Exception:
+                pass
         if _REPAIRED_MARK not in html:
             html = html + _REPAIRED_MARK
         try:

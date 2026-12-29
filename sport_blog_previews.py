@@ -215,11 +215,17 @@ def empty_sections() -> dict:
         "markets": {},
         "why": [],
         "takeaway": "",
-        "disclaimer": (
-            "Prediction Lab model outputs are statistical estimates from the stored board. "
-            "They are not guarantees, not betting advice, and can miss."
-        ),
+        "disclaimer": "",
     }
+
+
+def _matchup_notes(sport: str, away: str, home: str) -> list[str]:
+    """Last stored games and reported absences. Empty when the database has none."""
+    try:
+        from blog_matchup_facts import matchup_paragraphs
+        return [bit for bit in matchup_paragraphs(sport, away, home) if bit]
+    except Exception:
+        return []
 
 
 def coerce_sections(post: Optional[dict]) -> dict:
@@ -232,6 +238,9 @@ def coerce_sections(post: Optional[dict]) -> dict:
         intro = sections.get("intro")
         if isinstance(intro, list):
             out["intro"] = [str(p) for p in intro if str(p).strip()]
+        for key in ("recent", "analysis", "injuries"):
+            if isinstance(sections.get(key), list):
+                out[key] = [str(p) for p in sections[key] if str(p).strip()]
         game_info = sections.get("game_info")
         out["game_info"] = dict(game_info) if isinstance(game_info, dict) else {}
         pitchers = sections.get("pitchers")
@@ -656,28 +665,17 @@ def build_mlb_article(
     status = str(game.get("status") or "").strip()
     away_p = parse_pitcher(game.get("away_pitcher") or "")
     home_p = parse_pitcher(game.get("home_pitcher") or "")
-    models = extract_model_rows(pick, away, home)
-    markets = extract_markets(pick)
-    consensus = next((m for m in models if m["name"] == "Sharp Consensus"), None)
-    if consensus is None and models:
-        consensus = models[-1]
-
-    h1 = f"{away} vs {home} Prediction, Odds & Preview — {short_date}"
+    h1 = f"{away} vs {home} — Game Preview — {short_date}"
     seo_title = h1
 
     meta_bits = [f"{away} at {home} on {short_date}."]
-    if consensus:
-        meta_bits.append(
-            f"Prediction Lab Sharp Consensus leans {consensus['side']} at {consensus['side_pct']}%."
-        )
-    elif away_p.get("name") or home_p.get("name"):
+    if away_p.get("name") or home_p.get("name"):
         starters = []
         if away_p.get("name"):
             starters.append(away_p["name"])
         if home_p.get("name"):
             starters.append(home_p["name"])
         meta_bits.append("Probable starters: " + " vs ".join(starters) + ".")
-    meta_bits.append("Model outputs, not guarantees.")
     meta_description = _clip_meta(" ".join(meta_bits))
 
     intro = []
@@ -710,78 +708,12 @@ def build_mlb_article(
             + ". Starter listings can change; this page updates when the stored board changes."
         )
 
-    if consensus:
-        intro.append(
-            f"Prediction Lab's stored Sharp Consensus currently gives {consensus['side']} "
-            f"a {consensus['side_pct']}% win probability. That figure is a statistical model output "
-            f"for this matchup — not a guarantee, and not betting advice."
-        )
-    else:
-        intro.append(
-            f"Open the live {away}–{home} card on Prediction Lab's MLB picks board for the current "
-            f"model probabilities. Predictions are model outputs, not guarantees."
-        )
-
+    notes = _matchup_notes("MLB", away, home)
+    intro.extend(notes)
     why = []
-    if models:
-        sides: dict[str, list[str]] = {}
-        for row in models:
-            sides.setdefault(row["side"], []).append(f"{row['name']} ({row['side_pct']}%)")
-        if len(sides) == 1:
-            side, names = next(iter(sides.items()))
-            why.append(
-                f"{len(names)} of {len(models)} models with a stored probability lean {side}: "
-                + ", ".join(names)
-                + "."
-            )
-        else:
-            chunks = [f"{side}: {', '.join(names)}" for side, names in sides.items()]
-            why.append(
-                f"The stored models split on this moneyline. "
-                + " ".join(chunks)
-                + "."
-            )
-        if consensus and any(m["side"] != consensus["side"] for m in models if m["name"] != "Sharp Consensus"):
-            dissenters = [m["name"] for m in models if m["name"] != "Sharp Consensus" and m["side"] != consensus["side"]]
-            if dissenters:
-                why.append(
-                    f"Sharp Consensus leans {consensus['side']}, while "
-                    + ", ".join(dissenters)
-                    + " lean the other way on the stored probabilities."
-                )
-        if markets.get("book_home_ml") or markets.get("book_away_ml"):
-            ml_bits = []
-            if markets.get("book_away_ml"):
-                ml_bits.append(f"{away} {markets['book_away_ml']}")
-            if markets.get("book_home_ml"):
-                ml_bits.append(f"{home} {markets['book_home_ml']}")
-            why.append(
-                "Available sportsbook moneyline on the stored board: "
-                + ", ".join(ml_bits)
-                + ". Compare that price with the model probability before treating either as a pick."
-            )
-    kf = ""
-    if isinstance(pick, dict):
-        kf = str(pick.get("key_factors") or "").strip()
-        if kf and kf.lower() not in ("none", "null", "{}"):
-            why.append(f"Stored model notes for this game: {kf}")
-
-    takeaway_parts = [
-        f"This preview is built from Prediction Lab's stored {away} at {home} board for {display}."
-    ]
-    if consensus:
-        takeaway_parts.append(
-            f"The current Sharp Consensus lean is {consensus['side']} at {consensus['side_pct']}%."
-        )
-    takeaway_parts.append(
-        "Use the MLB picks page for the live card, then check graded results after the game. "
-        "Model probabilities can be wrong; they are not locks."
-    )
+    takeaway_parts = []
 
     body = list(intro)
-    if why:
-        body.extend(why)
-    body.append(" ".join(takeaway_parts))
     excerpt = intro[0]
     if len(intro) > 1:
         excerpt = intro[0] + " " + intro[1]
@@ -793,8 +725,7 @@ def build_mlb_article(
         "home_record": home_rec,
         "status": status,
         "time": time_bit,
-        "models": [(m["name"], m["home_pct"]) for m in models],
-        "markets": markets,
+        "notes": notes,
     })
     published = None
     modified = None
@@ -810,10 +741,10 @@ def build_mlb_article(
     related_links = list(related or [])
     news_items = [{
         "sport": "MLB",
-        "topic": "MLB picks — live model board",
-        "summary_hint": "Prediction Lab MLB predictions",
+        "topic": f"{away} vs {home}",
+        "summary_hint": f"{away} and {home}",
         "source": "Prediction Lab",
-        "url": MLB_PICKS_PATH,
+        "url": canonical_path,
     }]
 
     sections = {
@@ -833,15 +764,12 @@ def build_mlb_article(
             "away": away_p,
             "home": home_p,
         },
-        "models": models,
-        "consensus": consensus,
-        "markets": markets,
-        "why": why,
-        "takeaway": " ".join(takeaway_parts),
-        "disclaimer": (
-            "Prediction Lab model outputs are statistical estimates from the stored board. "
-            "They are not guarantees, not betting advice, and can miss."
-        ),
+        "models": [],
+        "consensus": None,
+        "markets": {},
+        "why": [],
+        "takeaway": "",
+        "disclaimer": "",
     }
 
     canonical_url = f"{site_domain.rstrip('/')}{canonical_path}"
@@ -911,26 +839,14 @@ def build_sport_article(
     away_rec = str(game.get("away_record") or "").strip()
     home_rec = str(game.get("home_record") or "").strip()
     status = str(game.get("status") or "").strip()
-    models = extract_model_rows(pick, away, home)
-    markets = extract_markets(pick)
-    consensus = next((m for m in models if m["name"] == "Sharp Consensus"), None)
-    if consensus is None and models:
-        consensus = models[-1]
     display_sport = sport_display_name(sport)
-    picks_path = sport_picks_path(sport)
-    results_path = sport_results_path(sport)
     matchup = f"{away} vs {home}" if is_mma else f"{away} at {home}"
-    h1 = f"{away} vs {home} Prediction, Odds & Preview — {short_date}"
+    h1 = f"{away} vs {home} — Game Preview — {short_date}"
     seo_title = h1
 
     meta_bits = [f"{matchup} on {short_date}."]
-    if consensus:
-        meta_bits.append(
-            f"Prediction Lab Sharp Consensus leans {consensus['side']} at {consensus['side_pct']}%."
-        )
-    elif time_bit:
+    if time_bit:
         meta_bits.append(f"Listed at {time_bit}.")
-    meta_bits.append("Model outputs, not guarantees.")
     meta_description = _clip_meta(" ".join(meta_bits), sport=sport)
 
     visit = _VISIT_VERB.get(sport, "visit")
@@ -953,78 +869,10 @@ def build_sport_article(
         lead += " " + " and ".join(rec_bits) + "."
     intro.append(lead)
 
-    if consensus:
-        intro.append(
-            f"Prediction Lab's stored Sharp Consensus currently gives {consensus['side']} "
-            f"a {consensus['side_pct']}% win probability. That figure is a statistical model output "
-            f"for this matchup — not a guarantee, and not betting advice."
-        )
-    else:
-        intro.append(
-            f"Open the live {away}–{home} card on Prediction Lab's {display_sport} picks board for the current "
-            f"model probabilities. Predictions are model outputs, not guarantees."
-        )
-
-    why = []
-    if models:
-        sides: dict[str, list[str]] = {}
-        for row in models:
-            sides.setdefault(row["side"], []).append(f"{row['name']} ({row['side_pct']}%)")
-        if len(sides) == 1:
-            side, names = next(iter(sides.items()))
-            why.append(
-                f"{len(names)} of {len(models)} models with a stored probability lean {side}: "
-                + ", ".join(names)
-                + "."
-            )
-        else:
-            chunks = [f"{side}: {', '.join(names)}" for side, names in sides.items()]
-            why.append(
-                "The stored models split on this moneyline. "
-                + " ".join(chunks)
-                + "."
-            )
-        if consensus and any(m["side"] != consensus["side"] for m in models if m["name"] != "Sharp Consensus"):
-            dissenters = [m["name"] for m in models if m["name"] != "Sharp Consensus" and m["side"] != consensus["side"]]
-            if dissenters:
-                why.append(
-                    f"Sharp Consensus leans {consensus['side']}, while "
-                    + ", ".join(dissenters)
-                    + " lean the other way on the stored probabilities."
-                )
-        if markets.get("book_home_ml") or markets.get("book_away_ml"):
-            ml_bits = []
-            if markets.get("book_away_ml"):
-                ml_bits.append(f"{away} {markets['book_away_ml']}")
-            if markets.get("book_home_ml"):
-                ml_bits.append(f"{home} {markets['book_home_ml']}")
-            why.append(
-                "Available sportsbook moneyline on the stored board: "
-                + ", ".join(ml_bits)
-                + ". Compare that price with the model probability before treating either as a pick."
-            )
-    kf = ""
-    if isinstance(pick, dict):
-        kf = str(pick.get("key_factors") or "").strip()
-        if kf and kf.lower() not in ("none", "null", "{}"):
-            why.append(f"Stored model notes for this game: {kf}")
-
-    takeaway_parts = [
-        f"This preview is built from Prediction Lab's stored {away} vs {home} board for {display}."
-    ]
-    if consensus:
-        takeaway_parts.append(
-            f"The current Sharp Consensus lean is {consensus['side']} at {consensus['side_pct']}%."
-        )
-    takeaway_parts.append(
-        f"Use the {display_sport} picks page for the live card, then check graded results after the game. "
-        "Model probabilities can be wrong; they are not locks."
-    )
+    notes = _matchup_notes(sport, away, home)
+    intro.extend(notes)
 
     body = list(intro)
-    if why:
-        body.extend(why)
-    body.append(" ".join(takeaway_parts))
     excerpt = intro[0]
     if len(intro) > 1:
         excerpt = intro[0] + " " + intro[1]
@@ -1035,8 +883,7 @@ def build_sport_article(
         "home_record": home_rec,
         "status": status,
         "time": time_bit,
-        "models": [(m["name"], m["home_pct"]) for m in models],
-        "markets": markets,
+        "notes": notes,
     })
     published = None
     modified = None
@@ -1052,10 +899,10 @@ def build_sport_article(
     related_links = list(related or [])
     news_items = [{
         "sport": sport,
-        "topic": f"{display_sport} picks — live model board",
-        "summary_hint": f"Prediction Lab {display_sport} predictions",
+        "topic": f"{away} vs {home}",
+        "summary_hint": f"{away} and {home}",
         "source": "Prediction Lab",
-        "url": picks_path,
+        "url": canonical_path,
     }]
     time_label = _TIME_LABEL.get(sport, "Time")
     sections = empty_sections()
@@ -1072,11 +919,11 @@ def build_sport_article(
             "home_record": home_rec,
             "status": status,
         },
-        "models": models,
-        "consensus": consensus,
-        "markets": markets,
-        "why": why,
-        "takeaway": " ".join(takeaway_parts),
+        "models": [],
+        "consensus": None,
+        "markets": {},
+        "why": [],
+        "takeaway": "",
     })
     canonical_url = f"{site_domain.rstrip('/')}{canonical_path}"
     return {

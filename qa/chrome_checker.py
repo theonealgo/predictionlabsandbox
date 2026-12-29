@@ -55,6 +55,7 @@ for _p in (_QA, _ROOT):
 
 from chart_shape import (  # noqa: E402
     ML_CHART,
+    has_consensus_chart,
     PL_VS_BOOKS,
     card_blank_market_line_issues,
     card_missing_model_value_issues,
@@ -1486,7 +1487,7 @@ class ChromeChecker:
         started = (
             require_chart_view
             or "view=chart" in rhtml
-            or ML_CHART in rhtml
+            or has_consensus_chart(rhtml)
             or RL_CHART in rhtml
         )
         if require_chart_view or started:
@@ -1513,8 +1514,8 @@ class ChromeChecker:
                     "Consensus + PL vs sportsbook charts present",
                     url=rurl,
                 )
-        elif require_chart_view or ML_CHART in rhtml:
-            if ML_CHART not in rhtml:
+        elif require_chart_view or has_consensus_chart(rhtml):
+            if not has_consensus_chart(rhtml):
                 self.add(
                     f"{sport} results charts",
                     FAIL,
@@ -1596,7 +1597,7 @@ class ChromeChecker:
                     "Chart view has consensus + PL vs sportsbook",
                     url=curl,
                 )
-        elif ML_CHART not in chtml:
+        elif not has_consensus_chart(chtml):
             self.add(
                 f"{sport} results chart view",
                 FAIL,
@@ -1799,7 +1800,7 @@ class ChromeChecker:
                 "; ".join(cons),
                 url=curl,
             )
-        elif ML_CHART in (chtml or cards or ""):
+        elif has_consensus_chart((chtml or "") + (cards or "")):
             self.add(
                 f"{sport} consensus buckets",
                 PASS,

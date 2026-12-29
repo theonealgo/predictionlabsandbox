@@ -67,7 +67,13 @@ def _http_json(url: str) -> Any | None:
             },
         )
         with urlopen(req, timeout=25, context=ssl._create_unverified_context()) as resp:
-            return json.loads(resp.read().decode())
+            data = json.loads(resp.read().decode())
+        try:
+            from daily_slate_store import safe_record
+            safe_record(url, data)
+        except ImportError:
+            pass
+        return data
     except (URLError, HTTPError, TimeoutError, OSError, json.JSONDecodeError):
         return None
 

@@ -24,9 +24,9 @@ def init_app(app) -> None:
         time.sleep(45)
         try:
             from . import scan
-            from .views import _maybe_sync, _pending_today_count, _today_et
+            from .views import _maybe_sync, _today_sport_counts, _today_et
 
-            if _pending_today_count() > 0:
+            if any(_today_sport_counts().values()):
                 return
             today_s = _today_et().isoformat()
             info = _maybe_sync(since=today_s, until=today_s, force=True)

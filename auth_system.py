@@ -70,7 +70,7 @@ try:
         '/etc/secrets/.env',
     ]:
         if os.path.exists(_p):
-            load_dotenv(_p, override=True)
+            load_dotenv(_p, override=False)
             break
 except ImportError:
     pass

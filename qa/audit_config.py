@@ -133,7 +133,7 @@ QUICK_MODE_AUDITORS = ["routes", "content", "navigation", "chrome", "ship", "soc
 FULL_MODE_AUDITORS  = ["routes", "content", "navigation", "cards", "models",
                        "results", "gamecounts", "csv", "props", "seo", "schema",
                        "consistency", "chrome", "ship", "soccer", "espn_slate",
-                       "paywall", "pagespeed", "ux_perf", "kalshi"]
+                       "paywall", "pagespeed", "ux_perf", "kalshi", "owner_misses"]
 SHIP_MODE_AUDITORS  = ["chrome", "ship", "soccer", "espn_slate", "pagespeed", "ux_perf"]
 CHROME_MODE_AUDITORS = ["chrome"]
 PAGESPEED_MODE_AUDITORS = ["pagespeed"]

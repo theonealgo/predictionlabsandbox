@@ -69,13 +69,16 @@ def _line(raw: str | None) -> float | None:
 
 
 def _last3(conn, sport: str, team: str, before: str) -> list[tuple[float, float]]:
+    from college_history_names import names_for
+    names = names_for(sport, team)
+    marks = ",".join("?" for _ in names)
     rows = conn.execute(
         "SELECT home_team_id, home_score, away_score FROM games "
         "WHERE sport = ? COLLATE NOCASE AND home_score IS NOT NULL AND away_score IS NOT NULL "
-        "AND (home_team_id = ? COLLATE NOCASE OR away_team_id = ? COLLATE NOCASE) "
+        f"AND (home_team_id COLLATE NOCASE IN ({marks}) OR away_team_id COLLATE NOCASE IN ({marks})) "
         "AND date(game_date) < date(?) "
         "ORDER BY date(game_date) DESC, game_date DESC LIMIT 3",
-        (sport, team, team, before),
+        (sport, *names, *names, before),
     ).fetchall()
     out = []
     for home, hs, as_ in rows:
@@ -83,7 +86,7 @@ def _last3(conn, sport: str, team: str, before: str) -> list[tuple[float, float]
             hs, as_ = float(hs), float(as_)
         except (TypeError, ValueError):
             continue
-        out.append((hs, as_) if home == team else (as_, hs))
+        out.append((hs, as_) if str(home).casefold() in {name.casefold() for name in names} else (as_, hs))
     return out
 
 
@@ -220,6 +223,17 @@ def _write_h2h(html: str, text: str) -> str:
     return html
 
 
+def _history_unavailable(gid, card):
+    if not str(gid).startswith(("NCAAB_", "NCAAW_")):
+        return None
+    values = [_html.unescape(match.group(2)).strip().casefold()
+              for regex in (_SF_RE, _CHIP_RE) for match in regex.finditer(card)]
+    if values and all(value in {"", "—", "–", "-", "&mdash;", "first meeting", "n/a"}
+                      or value.startswith("n/a — prior team") for value in values):
+        return "N/A — prior team final scores unavailable"
+    return None
+
+
 def stamp_card_list(cards: list) -> None:
     """Fill Combined record on the cards this response is about to send. One page only."""
     if not cards:
@@ -237,6 +251,8 @@ def stamp_card_list(cards: list) -> None:
             if not m:
                 continue
             text = h2h_text(m.group(1), html)
+            if text is None:
+                text = _history_unavailable(m.group(1), html)
             if not text:
                 continue
             card["html"] = _write_h2h(html, text)
@@ -267,11 +283,11 @@ def apply_h2h_last3(page: str) -> str:
         r'H2H Last 10</span>\s*<span class="sf-val">[^<]*·', page, flags=re.I,
     ))
     empty = len(re.findall(
-        r'H2H Last 10</span>\s*<span class="sf-val">\s*(?:—|–|-|&mdash;|First meeting)\s*</span>',
+        r'H2H Last 10</span>\s*<span class="sf-val">\s*(?:—|–|-|&mdash;|First meeting|N/A[^<]*)\s*</span>',
         page,
         flags=re.I,
     ))
-    if filled >= 20 and filled >= empty:
+    if filled >= 20 and empty == 0:
         return page
     starts = [(m.start(), m.group(1)) for m in _GID_RE.finditer(page)]
     if not starts:
@@ -302,6 +318,8 @@ def _apply_h2h_last3_body(page: str, starts) -> str:
             return None
         if gid not in texts:
             texts[gid] = h2h_text(gid, cards.get(gid, ""))
+            if texts[gid] is None:
+                texts[gid] = _history_unavailable(gid, cards.get(gid, ""))
         return texts[gid]
 
     def _sub(regex: re.Pattern, s: str) -> str:

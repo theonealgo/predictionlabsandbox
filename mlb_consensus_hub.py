@@ -2413,7 +2413,7 @@ def build_consensus_records_html(
     )
     return f"""
     <div class="pl-consensus-records" id="pl-consensus-records">
-      <h2>Consensus Based Betting Records</h2>
+      <h2>Consensus Based Records</h2>
       <p class="sub">{sub}</p>
       <div style="overflow-x:auto">
         <table>

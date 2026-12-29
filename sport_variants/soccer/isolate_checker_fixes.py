@@ -540,6 +540,8 @@ def lookup_served_results(key: str) -> str:
     now = time.time()
     hit = _SERVED.get(key)
     if hit and now - hit[0] < _SERVED_TTL and _REPAIRED_MARK in hit[1]:
+        if "temporarily unavailable because the server hit an internal processing error" in hit[1]:
+            return ""
         if _served_results_are_stale(key, hit[1]):
             return _mark_served_from_disk(hit[1] if _serve_stale_while_rebuilding() else "")
         return _mark_served_from_disk(hit[1])
@@ -549,6 +551,8 @@ def lookup_served_results(key: str) -> str:
             text = path.read_text(encoding="utf-8")
             age = now - path.stat().st_mtime
             if _REPAIRED_MARK in text and len(text) > 500:
+                if "temporarily unavailable because the server hit an internal processing error" in text:
+                    return ""
                 if _served_results_are_stale(key, text):
                     return _mark_served_from_disk(text if _serve_stale_while_rebuilding() else "")
                 _SERVED[key] = (now, text)
@@ -581,6 +585,8 @@ def _served_from_disk() -> bool:
 
 def store_served_results(key: str, html: str) -> None:
     if not key or not html or _REPAIRED_MARK not in html or len(html) < 500:
+        return
+    if "temporarily unavailable because the server hit an internal processing error" in html:
         return
     # Re-saving the copy that was just read resets its age, so it never refreshes.
     if _served_from_disk() and not results_refresh_forced():

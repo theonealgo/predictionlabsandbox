@@ -3,13 +3,6 @@ import { getJson, peekJson } from '../api.js';
 import { applyCardStyles } from '../cardStyles.js';
 import { todayET, cardIsFinal } from '../slateDates.js';
 
-function plusDays(iso, count) {
-  const [year, month, day] = iso.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  date.setUTCDate(date.getUTCDate() + count);
-  return date.toISOString().slice(0, 10);
-}
-
 function cardDay(card) {
   const stamped = String(card.date || '').slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(stamped)) return stamped;
@@ -20,26 +13,25 @@ function cardDay(card) {
   return found ? found[1] : '';
 }
 
-// Middle column for every sport: today through the requested span. Finished and older cards stay out.
+// Middle column: today, plus the next `span` dates that have a game.
+// Empty calendar days do not count. Finished and older cards stay out.
 // When the API already advanced to the next available slate (in-season, quiet week),
-// keep those cards even if they sit past today+span.
+// keep those cards even if they sit past the span.
 function predictionCards(cards, span, nextAvailable = false) {
   const today = todayET();
-  if (nextAvailable) {
-    return (cards || []).flatMap((card) => {
-      if (cardIsFinal(card)) return [];
-      const day = cardDay(card);
-      if (!day || day < today) return [];
-      return [String(card.date || '').slice(0, 10) === day ? card : { ...card, date: day }];
-    });
-  }
-  const end = plusDays(today, span);
-  return (cards || []).flatMap((card) => {
+  const upcoming = (cards || []).flatMap((card) => {
     if (cardIsFinal(card)) return [];
     const day = cardDay(card);
-    if (!day || day < today || day > end) return [];
+    if (!day || day < today) return [];
     return [String(card.date || '').slice(0, 10) === day ? card : { ...card, date: day }];
   });
+  if (nextAvailable) return upcoming;
+  const days = [...new Set(upcoming.map((card) => cardDay(card)))].sort();
+  const future = days.filter((day) => day > today);
+  const keep = new Set(future.slice(0, span));
+  if (days.includes(today)) keep.add(today);
+  else if (span > 0) days.slice(0, span).forEach((day) => keep.add(day));
+  return upcoming.filter((card) => keep.has(cardDay(card)));
 }
 
 const pause = (seconds = 1) => new Promise((resolve) => {

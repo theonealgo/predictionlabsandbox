@@ -184,10 +184,15 @@ html,body{margin:0;padding:0;background:transparent;color:#0f172a;font-family:-a
 body.dg-embed{padding:0}
 .dg-embed-root{padding:0 2px 12px}
 .dg-res-page{max-width:none;margin:0;padding:0;border:0;box-shadow:none;background:transparent}
-.dg-res-cats{grid-template-columns:1fr !important}
-.dg-res-grid2{grid-template-columns:1fr !important}
 .dg-res-kpis{grid-template-columns:repeat(2,minmax(0,1fr)) !important}
-@media(min-width:700px){.dg-res-kpis{grid-template-columns:repeat(3,minmax(0,1fr)) !important}}
+@media(min-width:700px){
+  .dg-res-kpis{grid-template-columns:repeat(3,minmax(0,1fr)) !important}
+  .dg-res-cats{grid-template-columns:repeat(2,minmax(0,1fr)) !important}
+  .dg-res-grid2{grid-template-columns:1fr 1fr !important}
+}
+@media(max-width:699px){
+  .dg-res-cats,.dg-res-grid2{grid-template-columns:1fr !important}
+}
 .dg-tabs,.dg-left,.dg-res-head,.dg-res-toggle,.dg-res-top{display:none !important}
 
 </style>

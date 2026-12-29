@@ -311,7 +311,11 @@ def _spread_dog_rows(sport, game_id, game_date, home, away, row, card, book, sel
         # Prediction Lab spread is a home lean. Cover math is not a dog pick:
         # a model on the favorite must not be stored as the plus side.
         fav_home = None
-        if mid == "xgboost":
+        if sport == "NBA" and mid == "xgboost":
+            if abs(proj) < 1e-9:
+                continue
+            fav_home = proj > 0
+        elif mid == "xgboost":
             hp = _home_prob("xgboost", row, card)
             if hp is not None and abs(hp - 0.5) > 1e-9:
                 fav_home = hp > 0.5

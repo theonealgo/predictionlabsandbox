@@ -270,6 +270,8 @@ def running_roi(daily_results, by_id, by_teams, date_from=None, date_to=None, sp
     buckets = {name: [0.0, 0] for name, _ in _MODELS}
     buckets["spread"] = [0.0, 0]
     buckets["total_ou"] = [0.0, 0]
+    buckets["xs_spread"] = [0.0, 0]
+    buckets["pl_total"] = [0.0, 0]
     stats = {
         "games_since_start": 0,
         "priced": 0,
@@ -324,9 +326,14 @@ def running_roi(daily_results, by_id, by_teams, date_from=None, date_to=None, sp
                 if side == "pickem":
                     stats["pickem"] += 1
                     continue
-                if side is None or (home_won is None and not tied) or px.get("home_ml") is None:
+                home_ml = px.get("home_ml")
+                away_ml = px.get("away_ml")
+                if home_ml is None and sport_u == "NBA":
+                    home_ml = g.get("book_home_moneyline")
+                    away_ml = g.get("book_away_moneyline")
+                if side is None or (home_won is None and not tied) or home_ml is None:
                     continue
-                price = px["home_ml"] if side == "home" else px.get("away_ml")
+                price = home_ml if side == "home" else away_ml
                 if tied:
                     won = False
                 else:
@@ -373,6 +380,37 @@ def running_roi(daily_results, by_id, by_teams, date_from=None, date_to=None, sp
                     buckets["total_ou"],
                     american_unit_profit(juice, bool(ou_grade)),
                 )
+            xs_grade = g.get("spread_correct")
+            if xs_grade is not None:
+                xs_line = _as_float(g.get("xgb_spread"))
+                if xs_line is None:
+                    xs_line = _as_float(g.get("xsharp_spread"))
+                market = _as_float(px.get("spread"))
+                if market is None:
+                    market = _as_float(g.get("market_spread"))
+                side = None
+                if xs_line is not None and market is not None and abs(xs_line + market) >= 1e-9:
+                    side = "home" if (xs_line + market) > 0 else "away"
+                juice = None
+                if side:
+                    juice = px.get("spread_price_home" if side == "home" else "spread_price_away")
+                if juice is None:
+                    juice = _STANDARD_JUICE
+                _add(buckets["xs_spread"], american_unit_profit(juice, bool(xs_grade)))
+            pl_ou = g.get("pl_total_correct")
+            if pl_ou is not None:
+                pl_tot = _as_float(g.get("our_total"))
+                if pl_tot is None:
+                    pl_tot = _as_float(g.get("disp_pl_total"))
+                mt = _as_float(g.get("market_total"))
+                if mt is None:
+                    mt = _as_float(g.get("book_total"))
+                if pl_tot is not None and mt is not None and abs(pl_tot - mt) >= 1e-9:
+                    pick = "OVER" if pl_tot >= mt else "UNDER"
+                    juice = px.get("over_price" if pick == "OVER" else "under_price")
+                    if juice is None:
+                        juice = _STANDARD_JUICE
+                    _add(buckets["pl_total"], american_unit_profit(juice, bool(pl_ou)))
     labels = {name: _fmt(units, n) for name, (units, n) in buckets.items()}
     _log(
         "nba roi sample",
@@ -393,11 +431,30 @@ def cached_prices(db_path=None, sport="NBA"):
         local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sports_predictions_original.db")
         path = data if os.path.isfile(data) else local
     key = (path, sport)
+    # Other sports keep the cache they already loaded.
+    if sport != "NBA":
+        hit = _PRICE_CACHE.get(key)
+        if hit is None:
+            hit = load_prices(path, sport)
+            _PRICE_CACHE[key] = hit
+        return hit
+    # NBA reloads when the database file changes, so a board built before
+    # today's moneylines were stored does not keep an empty price list.
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0.0
     hit = _PRICE_CACHE.get(key)
-    if hit is None:
-        hit = load_prices(path, sport)
-        _PRICE_CACHE[key] = hit
-    return hit
+    if (
+        isinstance(hit, tuple)
+        and len(hit) == 2
+        and hit[0] == mtime
+        and isinstance(hit[1], tuple)
+    ):
+        return hit[1]
+    loaded = load_prices(path, sport)
+    _PRICE_CACHE[key] = (mtime, loaded)
+    return loaded
 
 
 def label_for_bets(rows, db_path=None):

@@ -578,6 +578,20 @@ footer.site-directory-footer .pl-footer-social a {
   outline: none;
 }
 
+/* Plans only: pin the footer to the bottom of the page. */
+body:has(.plans-wrap) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+body:has(.plans-wrap) > main {
+  flex: 1 0 auto;
+}
+body:has(.plans-wrap) > footer.site-directory-footer {
+  margin-top: auto;
+  margin-bottom: 0;
+}
+
 @media (max-width: 720px) {
   .pl-page-jump {
     left: 8px;

@@ -109,6 +109,15 @@ export default function PropsPage() {
         if (building && tries < 24) {
           tries += 1;
           timer = setTimeout(() => load(false), 5000);
+        } else if (building) {
+          setFeed({
+            ...data,
+            sections: (data.sections || []).map((section) => section.building
+              ? { ...section, building: false, status: 'unavailable',
+                reason: 'Props are taking longer than expected. Press Load props to retry.' }
+              : section),
+          });
+          setFeedError('Props are taking longer than expected. Please retry.');
         }
       }).catch(() => { if (alive) setFeedError('Could not load props. Please retry.'); });
     };

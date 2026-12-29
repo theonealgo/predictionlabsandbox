@@ -16,7 +16,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin
 from zoneinfo import ZoneInfo
 
 import requests
@@ -40,9 +40,9 @@ SLATES = (
     ("NBA", "/nba-picks", "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard", ""),
     ("NHL", "/nhl-picks", "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard", ""),
     ("WNBA", "/wnba-picks", "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/scoreboard", ""),
-    ("NCAAF", "/ncaaf-picks", "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard", "limit=300"),
-    ("NCAAB", "/ncaab-picks", "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard", "limit=300"),
-    ("NCAAW", "/ncaaw-picks", "https://site.api.espn.com/apis/site/v2/sports/basketball/womens-college-basketball/scoreboard", "limit=300"),
+    ("NCAAF", "/ncaaf-picks", "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard", "groups=80&limit=1000"),
+    ("NCAAB", "/ncaab-picks", "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard", "groups=50&limit=1000"),
+    ("NCAAW", "/ncaaw-picks", "https://site.api.espn.com/apis/site/v2/sports/basketball/womens-college-basketball/scoreboard", "groups=50&limit=1000"),
     ("CFL", "/cfl-picks", "https://site.api.espn.com/apis/site/v2/sports/football/cfl/scoreboard", ""),
     ("Soccer", "/soccer-picks?region=all", "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard", "limit=400"),
     ("Tennis", "/tennis-picks", "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard", ""),
@@ -51,13 +51,15 @@ SLATES = (
 )
 
 # Must list every ESPN game today (small slates). Wrong opponent always fails.
-STRICT_COMPLETE = frozenset({"MLB", "NFL", "NBA", "NHL", "WNBA", "CFL"})
+STRICT_COMPLETE = frozenset({
+    "MLB", "NFL", "NBA", "NHL", "WNBA", "CFL", "NCAAF", "NCAAB", "NCAAW",
+    "Soccer", "Tennis", "UFC",
+})
 # ESPN has games today → the picks page must show at least one of them.
 MUST_HAVE_TODAY = STRICT_COMPLETE | frozenset({"Tennis", "UFC", "NCAAF", "Soccer"})
 _NICKNAME_SPORTS = frozenset({
     "NFL", "NBA", "NHL", "WNBA", "CFL", "TENNIS", "UFC",
 })
-_SOCCER_LEAGUE_CAP = 15
 
 _STOP = frozenset({
     "the", "at", "fc", "cf", "sc", "ac", "afc", "cfc", "united", "city",
@@ -295,12 +297,40 @@ def _espn_get_json(session, url: str):
 def fetch_espn_payload(session, url: str, day: str, extra: str = "", dated: bool = True) -> dict:
     if dated:
         q = f"dates={espn_date_param(day)}"
+        if "limit=" not in extra:
+            q += "&limit=1000"
         if extra:
             q += f"&{extra}"
         full = f"{url}?{q}"
     else:
         full = f"{url}?{extra}" if extra else url
-    return _espn_get_json(session, full)
+    from espn_full_slate import full_scoreboard_url
+    return _espn_get_json(session, full_scoreboard_url(full))
+
+
+def fetch_daily_manifest(session, sport, url, day, extra=""):
+    """Fetch the existing product's counting unit, not a tournament header."""
+    from daily_slate_integrity import official_cfl_manifest, source_manifest
+    if sport.upper() == "CFL":
+        from engines.cfl.engine.fetch import _http_json, OFFICIAL_ROUNDS_URL
+        return official_cfl_manifest(_http_json(OFFICIAL_ROUNDS_URL), day)
+    if sport.upper() == "TENNIS":
+        events = []
+        for tour in ("atp", "wta"):
+            target = re.sub(r"/tennis/[^/]+/scoreboard", f"/tennis/{tour}/scoreboard", url)
+            data = fetch_espn_payload(session, target, day, extra)
+            if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+                return source_manifest("TENNIS", None, day)
+            events.extend(data["events"])
+        data = {"events": events}
+    else:
+        data = fetch_espn_payload(session, url, day, extra)
+    manifest = source_manifest(sport, data, day)
+    limit = re.search(r"(?:^|&)limit=(\d+)", extra)
+    cap = int(limit[1]) if limit else 1000
+    if isinstance(data, dict) and len(data.get("events") or []) >= cap:
+        manifest.update(verified=False, reason="Provider event limit reached; full slate is unverified.")
+    return manifest
 
 
 def fetch_espn_pairs(session, url: str, day: str, extra: str = "") -> list[tuple[str, str]]:
@@ -459,7 +489,7 @@ def soccer_league_games_today(events: list) -> list[tuple[str, str, list[tuple[s
         if name and slug:
             out.append((name, slug, pairs))
     out.sort(key=lambda row: -len(row[2]))
-    return out[:_SOCCER_LEAGUE_CAP]
+    return out
 
 
 def golf_name_issues(event_names: list[str], html: str) -> list[str]:
@@ -503,6 +533,50 @@ class EspnSlateChecker:
         except Exception as exc:
             return 0, "", url + f" ({exc})"
 
+    def fetch_api_cards(self, sport: str, league: str = ""):
+        """Read every real card page; a React shell is not evidence of any games."""
+        cards = []
+        offset = 0
+        for _ in range(201):
+            query = {"limit": 50, "span": 0, "offset": offset}
+            if league:
+                query["league"] = league
+            url = f"{self.base}/api/web/sports/{sport.lower()}-picks/cards?{urlencode(query)}"
+            response = self.s.get(url, timeout=self.timeout)
+            if response.status_code != 200:
+                raise ValueError(f"cards API returned {response.status_code}")
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("cards"), list):
+                raise ValueError("cards API did not return a verified card page")
+            if payload.get("building"):
+                raise ValueError("cards API is still building; slate not verified")
+            cards.extend(payload["cards"])
+            if not payload.get("hasMore"):
+                if isinstance(payload.get("total"), int) and payload["total"] > len(cards):
+                    raise ValueError("cards API ended before its reported total")
+                break
+            following = payload.get("nextOffset")
+            if not isinstance(following, int) or following <= offset or not payload["cards"]:
+                raise ValueError("cards API pagination did not advance")
+            offset = following
+        else:
+            raise ValueError("cards API pagination exceeded its safety limit")
+        if not hasattr(self, "_delivered"):
+            self._delivered = {}
+        self._delivered[(sport.upper(), league)] = cards
+        blocks = []
+        for card in cards:
+            if not isinstance(card, dict):
+                raise ValueError("cards API returned an invalid card")
+            blocks.append(card.get("html") or "")
+            if "data-pick-card" not in (card.get("html") or "") and card.get("date") and card.get("home") and card.get("away"):
+                blocks.append(
+                    '<div data-pick-card data-date="' + html_lib.escape(str(card["date"]), quote=True)
+                    + '" data-home="' + html_lib.escape(str(card["home"]), quote=True)
+                    + '" data-away="' + html_lib.escape(str(card["away"]), quote=True) + '"></div>'
+                )
+        return "\n".join(blocks)
+
     def _report_pairs(self, sport: str, url: str, espn, page, extra=""):
         issues = slate_mismatch_issues(espn, page, sport=sport)
         if issues:
@@ -523,6 +597,7 @@ class EspnSlateChecker:
             )
 
     def _check_golf(self, espn_s, path, api, extra):
+        from daily_slate_integrity import source_manifest, reconcile
         st, html, url = self.fetch_page(path)
         if st != 200:
             self.add(
@@ -534,30 +609,23 @@ class EspnSlateChecker:
             return
         try:
             data = fetch_espn_payload(espn_s, api, self.day, extra)
-            names = espn_event_names(data)
-            if not names:
-                data = fetch_espn_payload(espn_s, api, self.day, extra, dated=False)
-                names = espn_event_names(data)
+            manifest = source_manifest("GOLF", data, self.day)
+            response = self.s.get(self.base + "/api/web/golf", timeout=self.timeout)
+            if response.status_code != 200:
+                raise ValueError(f"golf API returned {response.status_code}")
+            delivered = response.json()
+            if not isinstance(delivered, dict) or not isinstance(delivered.get("events"), list):
+                raise ValueError("golf API has no valid event list")
         except Exception as exc:
             self.add("Golf today vs ESPN", FAIL, f"ESPN scoreboard failed ({exc})", url=api)
             return
-        issues = golf_name_issues(names, html)
-        if not names:
-            self.add(
-                "Golf today vs ESPN",
-                PASS,
-                "ESPN has no current PGA event",
-                url=url,
-            )
-        elif issues:
-            self.add("Golf today vs ESPN", FAIL, issues[0], url=url)
-        else:
-            self.add(
-                "Golf today vs ESPN",
-                PASS,
-                f"Page has ESPN event ({names[0]})",
-                url=url,
-            )
+        known = {item["id"] for item in manifest["fixtures"]}
+        cards = [dict(item, date=self.day) for item in delivered["events"]
+                 if "GOLF:" + str(item.get("id")) in known]
+        result = reconcile(manifest, cards)
+        self.add("Golf daily tournaments", PASS if result["state"] == "complete" else FAIL,
+                 f"state={result['state']} expected={result['expected']} "
+                 f"missing={result['missing_ids']}", url=url)
 
     def _check_soccer(self, espn_s, path, api, extra):
         try:
@@ -598,6 +666,11 @@ class EspnSlateChecker:
         def _one(row):
             name, slug, espn_pairs = row
             st, html, url = self.fetch_page(f"/soccer-picks?league={slug}")
+            if st == 200 and 'id="root"' in html and "data-pick-card" not in html:
+                try:
+                    html = self.fetch_api_cards("Soccer", league=name)
+                except Exception as exc:
+                    return name, slug, espn_pairs, 0, str(exc), url
             return name, slug, espn_pairs, st, html, url
 
         rows = []
@@ -610,9 +683,6 @@ class EspnSlateChecker:
                 issues.append(f"{name}: page won't open ({st})")
                 continue
             page = page_pairs_for_day(html, self.day, "Soccer")
-            off = "is in the off-season" in (html or "")
-            if off and not page:
-                continue
             league_issues = slate_mismatch_issues(
                 espn_pairs, page, sport="Soccer"
             )
@@ -644,18 +714,16 @@ class EspnSlateChecker:
             if sport == "Golf":
                 self._check_golf(espn_s, path, api, extra)
                 continue
-            if sport == "Soccer":
-                self._check_soccer(espn_s, path, api, extra)
-                continue
             st, html, url = self.fetch_page(path)
-            if st == 200 and 'id="root"' in (html or "") and "data-pick-card" not in html:
-                self.add(
-                    f"{sport} today vs ESPN",
-                    PASS,
-                    "Today's games load in the predictions app",
-                    url=url,
-                )
-                continue
+            if st == 200:
+                try:
+                    html = self.fetch_api_cards(sport)
+                except Exception as exc:
+                    self.add(
+                        f"{sport} today vs ESPN", FAIL,
+                        f"Cannot verify today's cards: {exc}", url=url,
+                    )
+                    continue
             if st != 200:
                 self.add(
                     f"{sport} today vs ESPN",
@@ -665,7 +733,7 @@ class EspnSlateChecker:
                 )
                 continue
             try:
-                espn = fetch_espn_pairs(espn_s, api, self.day, extra)
+                manifest = fetch_daily_manifest(espn_s, sport, api, self.day, extra)
             except Exception as exc:
                 self.add(
                     f"{sport} today vs ESPN",
@@ -674,39 +742,17 @@ class EspnSlateChecker:
                     url=api,
                 )
                 continue
-            if 'id="root"' in (html or "") and "data-pick-card" not in html:
-                try:
-                    slug = path.strip("/").split("-")[0]
-                    feed = self.s.get(
-                        f"{self.base}/api/web/sports/{slug}/cards?limit=50&span=0&cached=1",
-                        timeout=self.timeout,
-                    )
-                    cards = (feed.json() or {}).get("cards") or [] if feed.status_code == 200 else []
-                    html += "\n".join(
-                        (c.get("html") or "") + " " + str(c.get("date") or "")
-                        for c in cards if isinstance(c, dict)
-                    )
-                except Exception:
-                    pass
-            page = page_pairs_for_day(html, self.day, sport)
-            off = "is in the off-season" in (html or "")
-            if not espn and not page:
-                self.add(
-                    f"{sport} today vs ESPN",
-                    PASS,
-                    f"ESPN and the page both have no {self.day} games",
-                    url=url,
-                )
-                continue
-            if not espn and page and off:
-                self.add(
-                    f"{sport} today vs ESPN",
-                    PASS,
-                    "Off-season page; ESPN has no games today",
-                    url=url,
-                )
-                continue
-            self._report_pairs(sport, url, espn, page)
+            from daily_slate_integrity import reconcile
+            result = reconcile(manifest, self._delivered[(sport.upper(), "")])
+            self.add(
+                f"{sport} daily fixture identities",
+                PASS if result["state"] == "complete" else FAIL,
+                f"state={result['state']} delivered={result.get('delivered', 0)} "
+                f"expected={result['expected']} missing={result['missing_ids'][:6]} "
+                f"duplicates={result['duplicate_ids'][:6]}",
+                url=url, detail=f"day={self.day} scope={manifest.get('scope')} "
+                f"reason={result.get('reason', '')}",
+            )
 
 
 def main(argv: list[str] | None = None) -> int:
